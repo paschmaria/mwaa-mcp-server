@@ -45,6 +45,16 @@ This MCP server provides comprehensive tools for managing MWAA environments and 
 - `AWS_REGION` - AWS region for MWAA operations (default: us-east-1)
 - `MWAA_MCP_READONLY` - Set to "true" for read-only mode
 - `FASTMCP_LOG_LEVEL` - Logging level: ERROR, WARNING, INFO, DEBUG (default: ERROR)
+- `MWAA_MCP_TRANSPORT` - `stdio` (default) or `streamable-http`; `--transport` overrides it
+
+### Hosted (streamable HTTP)
+
+`--transport streamable-http` serves MCP at `/mcp` (no trailing slash; `/mcp/` redirects)
+and an unauthenticated `/health`. Every other request needs `Authorization: Bearer <token>`
+for a token in `MWAA_MCP_AUTH_TOKENS` (comma-separated); the server refuses to start
+without one. It is always read-only: it refuses to start with `MWAA_MCP_READONLY=false`
+and hides the environment-changing, `trigger_dag_run` and token-minting tools.
+`MWAA_MCP_HOST` (default `127.0.0.1`) and `MWAA_MCP_PORT` (default `8000`) set the bind.
 
 ### MCP Client Configuration
 
