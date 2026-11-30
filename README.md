@@ -53,7 +53,7 @@ This MCP server provides comprehensive tools for managing MWAA environments and 
 and an unauthenticated `/health`. Every other request needs `Authorization: Bearer <token>`
 for a token in `MWAA_MCP_AUTH_TOKENS` (comma-separated); the server refuses to start
 without one. It is always read-only: it refuses to start with `MWAA_MCP_READONLY=false`
-and hides the environment-changing, `trigger_dag_run` and token-minting tools.
+and hides the environment-changing, `trigger_dag_run`, `clear_task_instances` and token-minting tools.
 `MWAA_MCP_HOST` (default `127.0.0.1`) and `MWAA_MCP_PORT` (default `8000`) set the bind.
 
 ### MCP Client Configuration

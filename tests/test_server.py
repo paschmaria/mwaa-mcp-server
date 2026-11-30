@@ -253,6 +253,13 @@ class TestAirflowApiTools:
         assert body["task_ids"] == ["t1"]
 
     @pytest.mark.asyncio
+    async def test_clear_task_instances_rejects_empty_task_ids(self, mwaa_tools, mock_boto_client):
+        with pytest.raises(ValueError, match="at least one task"):
+            await mwaa_tools.clear_task_instances("test-env", "test_dag", "run1", [], dry_run=False)
+
+        mock_boto_client.invoke_rest_api.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_clear_task_instances_downstream_apply(self, mwaa_tools, mock_boto_client):
         mock_boto_client.invoke_rest_api.return_value = {
             "RestApiResponse": {"task_instances": []},

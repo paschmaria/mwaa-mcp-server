@@ -17,6 +17,7 @@ HTTP_DISABLED_TOOLS = {
     "update_environment",
     "delete_environment",
     "trigger_dag_run",
+    "clear_task_instances",
     "create_cli_token",
     "create_web_login_token",
 }

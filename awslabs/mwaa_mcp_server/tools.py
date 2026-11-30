@@ -522,6 +522,8 @@ class MWAATools:
     ) -> Dict[str, Any]:
         """Clear task instances of one DAG run via Airflow API."""
         self._check_readonly("clear_task_instances")
+        if not task_ids:
+            raise ValueError("task_ids must name at least one task to clear")
 
         data: Dict[str, Any] = {
             "dry_run": dry_run,
