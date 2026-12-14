@@ -1,5 +1,7 @@
 """MCP server for Amazon Managed Workflows for Apache Airflow (MWAA)."""
 
+import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import logging
@@ -7,21 +9,25 @@ import os
 from typing import Any, Callable, Dict, List, Optional, Set, Type, TypeVar, Union
 
 from fastmcp import Context, FastMCP
+from fastmcp.apps import AppConfig, ResourceCSP
 from fastmcp.exceptions import ToolError
-from fastmcp.server.apps import AppConfig, ResourceCSP
+from fastmcp.resources import ResourceContent, ResourceResult
 from fastmcp.server.elicitation import AcceptedElicitation
-from fastmcp.server.tasks import TaskConfig
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 from fastmcp.utilities.json_schema import compress_schema
+from fastmcp.utilities.tasks import TaskConfig
 from mcp.types import (
-    ClientCapabilities,
     ContentBlock,
-    ElicitationCapability,
+    ElicitRequest,
+    ElicitRequestFormParams,
+    ElicitResult,
+    InputRequiredResult,
     ResourceLink,
     TextContent,
     ToolAnnotations,
 )
-from pydantic import AnyUrl, BaseModel
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+from pydantic import BaseModel
 
 from .models import (
     AirflowResponse,
@@ -60,8 +66,8 @@ from .ui_templates import (
 # the legacy ``/app-with-deps`` subpath used to do on unpkg before
 # being removed in 1.x). unpkg is kept for Mermaid.
 _UI_CSP = ResourceCSP(
-    connectDomains=["https://unpkg.com", "https://esm.sh"],
-    resourceDomains=["https://unpkg.com", "https://esm.sh"],
+    connect_domains=["https://unpkg.com", "https://esm.sh"],
+    resource_domains=["https://unpkg.com", "https://esm.sh"],
 )
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -71,12 +77,17 @@ M = TypeVar("M", bound=BaseModel)
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=getattr(logging, os.getenv("FASTMCP_LOG_LEVEL", "ERROR")))
 
-# Initialize the MCP server
+# Lists only change when the server restarts; resource reads say their own freshness.
+LIST_CACHE_TTL_SECONDS = 300
+
 mcp = FastMCP(
     name="mwaa-mcp-server",
+    version=importlib.metadata.version("mwaa-mcp-server"),
     instructions=(
         "Model Context Protocol server for Amazon Managed Workflows for Apache Airflow (MWAA)"
     ),
+    cache_ttl=LIST_CACHE_TTL_SECONDS,
+    cache_scope="private",
 )
 
 # Initialize tools
@@ -86,11 +97,14 @@ tools = MWAATools()
 READ_ONLY = tools.readonly
 WRITE_TOOLS: Set[str] = set()
 
-# Long waits can run as SEP-1686 background tasks, which FastMCP backs with pydocket
-# (the fastmcp[tasks] extra). Without it they run in the request and report progress.
-_TASK: Union[bool, TaskConfig] = (
-    TaskConfig(mode="optional") if importlib.util.find_spec("docket") else False
-)
+# Long waits can run as background tasks (the io.modelcontextprotocol/tasks extension), which
+# needs the fastmcp[tasks] extra. Without it they run in the request and report progress.
+_TASK: Union[bool, TaskConfig] = False
+if importlib.util.find_spec("fastmcp_tasks"):
+    from fastmcp_tasks import TasksExtension
+
+    mcp.add_extension(TasksExtension())
+    _TASK = TaskConfig(mode="optional")
 
 
 def _tool(
@@ -106,10 +120,10 @@ def _tool(
     """Register a tool with accurate annotations; skip write tools in read-only mode."""
     annotations = ToolAnnotations(
         title=title,
-        readOnlyHint=read_only,
-        destructiveHint=destructive,
-        idempotentHint=idempotent,
-        openWorldHint=open_world,
+        read_only_hint=read_only,
+        destructive_hint=destructive,
+        idempotent_hint=idempotent,
+        open_world_hint=open_world,
     )
 
     def decorator(fn: F) -> F:
@@ -134,6 +148,19 @@ def _schema(model: Type[BaseModel]) -> Dict[str, Any]:
     return compress_schema(model.model_json_schema(mode="serialization"), prune_titles=True)
 
 
+def _read(text: str, mime_type: str, ttl_seconds: int = 0) -> ResourceResult:
+    """A resource read with its own cache hint: live Airflow data is stale at once (0)."""
+    return ResourceResult(
+        [ResourceContent(text, mime_type=mime_type)],
+        ttl_ms=ttl_seconds * 1000,
+        cache_scope="private",
+    )
+
+
+# A DAG source at a given version never changes.
+VERSIONED_SOURCE_TTL_SECONDS = 3600
+
+
 def _links(data: Any) -> List[str]:
     """Every follow-up resource URI in a result, in order, without repeats."""
     found: List[str] = []
@@ -155,34 +182,79 @@ def _linked(result: BaseModel) -> ToolResult:
     content: List[ContentBlock] = [TextContent(type="text", text=json.dumps(data))]
     for uri in _links(data):
         name = uri.split("?")[0].removeprefix("mwaa://")
-        content.append(ResourceLink(type="resource_link", uri=AnyUrl(uri), name=name))
+        content.append(ResourceLink(type="resource_link", uri=uri, name=name))
     return ToolResult(content=content, structured_content=data)
 
 
 def _can_elicit(ctx: Context) -> bool:
+    """Whether the client takes form-mode elicitation (an empty capability means form)."""
     try:
-        wanted = ClientCapabilities(elicitation=ElicitationCapability())
-        return ctx.session.check_client_capability(wanted)
+        caps = ctx.session.client_capabilities
     except RuntimeError:
         return False
+    elicitation = caps.elicitation if caps is not None else None
+    if elicitation is None:
+        return False
+    return elicitation.form is not None or elicitation.url is None
 
 
-async def _confirm(ctx: Context, question: str, confirm: bool) -> None:
-    """Ask the user to approve a destructive action; raise unless they do.
+def _is_modern(ctx: Context) -> bool:
+    rc = ctx.request_context
+    return rc is not None and rc.protocol_version in MODERN_PROTOCOL_VERSIONS
+
+
+_CONFIRM_KEY = "confirm"
+_CONFIRM_SCHEMA = {
+    "type": "object",
+    "properties": {"value": {"type": "boolean", "title": "Confirm"}},
+    "required": ["value"],
+}
+
+
+def _ask(question: str, state: str) -> InputRequiredResult:
+    params = ElicitRequestFormParams(message=question, requested_schema=_CONFIRM_SCHEMA)
+    return InputRequiredResult(
+        input_requests={_CONFIRM_KEY: ElicitRequest(method="elicitation/create", params=params)},
+        request_state=state,
+    )
+
+
+async def _confirm(
+    ctx: Context, question: str, confirm: bool, detail: str = ""
+) -> Optional[InputRequiredResult]:
+    """Ask the user to approve a destructive action.
+
+    Returns None once the user has approved, or an ``InputRequiredResult`` the tool must
+    return to ask them (2026-07-28 connections); raises ``ToolError`` if they refuse.
 
     A client that supports elicitation is always asked, whatever ``confirm`` says. Only a
     client that cannot be asked falls back to an explicit ``confirm=true`` argument.
+    On 2026-07-28 connections the question is asked as a multi round-trip request: the
+    retry must carry back the sealed ``requestState`` minted for this exact question and
+    ``detail`` (the SDK also binds it to the tool and its arguments, with a 10-minute
+    expiry) and an accepted, ticked answer. Anything else asks again or refuses. The state
+    is not single-use: within its expiry, the same approved call can be retried.
     """
-    if _can_elicit(ctx):
-        answer = await ctx.elicit(question, response_type=bool)
-        if isinstance(answer, AcceptedElicitation) and answer.data is True:
-            return
-        raise ToolError(f"Not confirmed ({answer.action}); nothing was changed.")
-    if not confirm:
+    if not _can_elicit(ctx):
+        if confirm:
+            return None
         raise ToolError(
             f"{question} This client cannot show a confirmation prompt: ask the user, and "
             "call again with confirm=true only if they agree. Nothing was changed."
         )
+    if not _is_modern(ctx):
+        answer = await ctx.elicit(question, response_type=bool, response_title="Confirm")
+        if isinstance(answer, AcceptedElicitation) and answer.data is True:
+            return None
+        raise ToolError(f"Not confirmed ({answer.action}); nothing was changed.")
+
+    state = "confirm:" + hashlib.sha256(f"{question}\0{detail}".encode()).hexdigest()
+    answer = (ctx.input_responses or {}).get(_CONFIRM_KEY)
+    if ctx.request_state != state or not isinstance(answer, ElicitResult):
+        return _ask(question, state)
+    if answer.action == "accept" and (answer.content or {}).get("value") is True:
+        return None
+    raise ToolError(f"Not confirmed ({answer.action}); nothing was changed.")
 
 
 async def _clear(
@@ -194,7 +266,7 @@ async def _clear(
     task_ids: List[str],
     dry_run: bool,
     **flags: bool,
-) -> Dict[str, Any]:
+) -> Union[Dict[str, Any], InputRequiredResult]:
     """Dry-run a clear; to apply it, show the user what it affects and ask first."""
     preview = await tools.clear_task_instances(
         environment_name, dag_id, dag_run_id, task_ids, dry_run=True, **flags
@@ -214,12 +286,15 @@ async def _clear(
             label += f" (run {ti['dag_run_id']})"
         labels.append(label)
     shown = ", ".join(labels[:15]) + (f" and {len(labels) - 15} more" if len(labels) > 15 else "")
-    await _confirm(
+    ask = await _confirm(
         ctx,
         f"Clear {len(labels)} task instance(s) of DAG '{dag_id}' run '{dag_run_id}' on "
         f"MWAA environment '{environment_name}' so they run again: {shown}?",
         confirm,
+        detail=json.dumps(labels),
     )
+    if ask is not None:
+        return ask
     return await tools.clear_task_instances(
         environment_name, dag_id, dag_run_id, task_ids, dry_run=False, **flags
     )
@@ -390,7 +465,7 @@ async def update_environment(
     plugins_s3_path: Optional[str] = None,
     startup_script_s3_path: Optional[str] = None,
     confirm: bool = False,
-) -> EnvironmentArn:
+) -> Union[EnvironmentArn, InputRequiredResult]:
     """Update an existing MWAA environment configuration.
 
     Only provide the parameters you want to change. The user is asked to confirm first:
@@ -446,12 +521,14 @@ async def update_environment(
     for key, value in changes.items():
         text = json.dumps(value, default=str)
         shown.append(f"{key}={text if len(text) <= 120 else text[:117] + '...'}")
-    await _confirm(
+    ask = await _confirm(
         ctx,
         f"Update MWAA environment '{name}' in {tools.region}: {'; '.join(shown)}? "
         "It goes into UPDATING while MWAA applies this, and running tasks can be interrupted.",
         confirm,
     )
+    if ask is not None:
+        return ask
     result = await tools.update_environment(name=name, **changes)
     return _ok(EnvironmentArn, result)
 
@@ -461,7 +538,7 @@ async def delete_environment(
     ctx: Context,
     name: str,
     confirm: bool = False,
-) -> Message:
+) -> Union[Message, InputRequiredResult]:
     """Delete an MWAA environment. The user is asked to confirm first.
 
     Args:
@@ -472,11 +549,13 @@ async def delete_environment(
     Returns:
         Dictionary with deletion confirmation
     """
-    await _confirm(
+    ask = await _confirm(
         ctx,
         f"Delete MWAA environment '{name}' in {tools.region}? This cannot be undone.",
         confirm,
     )
+    if ask is not None:
+        return ask
     return _ok(Message, await tools.delete_environment(name))
 
 
@@ -626,7 +705,7 @@ async def clear_task_instances(
     reset_dag_runs: bool = True,
     dry_run: bool = True,
     confirm: bool = False,
-) -> AirflowResponse:
+) -> Union[AirflowResponse, InputRequiredResult]:
     """Clear task instances in a DAG run so they re-run (the Airflow UI "Clear" action).
 
     Defaults to ``dry_run=True``, which only lists the task instances that would be
@@ -667,6 +746,8 @@ async def clear_task_instances(
         only_failed=only_failed,
         reset_dag_runs=reset_dag_runs,
     )
+    if isinstance(result, InputRequiredResult):
+        return result
     return _ok(AirflowResponse, result)
 
 
@@ -834,7 +915,7 @@ async def get_task_logs(
     return _linked(_ok(TaskLog, result))
 
 
-@_tool("get_dag_graph", "Get DAG graph", app=AppConfig(resourceUri=DAG_GRAPH_URI))
+@_tool("get_dag_graph", "Get DAG graph", app=AppConfig(resource_uri=DAG_GRAPH_URI))
 async def get_dag_graph(
     environment_name: str,
     dag_id: str,
@@ -873,7 +954,7 @@ async def dag_graph_ui() -> str:
     return DAG_GRAPH_HTML
 
 
-@_tool("get_dag_run_heatmap", "DAG run heatmap", app=AppConfig(resourceUri=RUN_HEATMAP_URI))
+@_tool("get_dag_run_heatmap", "DAG run heatmap", app=AppConfig(resource_uri=RUN_HEATMAP_URI))
 async def get_dag_run_heatmap(
     environment_name: str,
     dag_id: str,
@@ -1132,7 +1213,7 @@ async def rerun_failed_tasks(
     dag_run_id: str,
     dry_run: bool = True,
     confirm: bool = False,
-) -> Rerun:
+) -> Union[Rerun, InputRequiredResult]:
     """Clear only the failed tasks of a DAG run, and what they blocked, so they run again.
 
     Defaults to ``dry_run=True``, which only lists what would be cleared. With
@@ -1171,6 +1252,8 @@ async def rerun_failed_tasks(
             only_failed=True,
             reset_dag_runs=True,
         )
+        if isinstance(result, InputRequiredResult):
+            return result
         if "error" in result:
             raise ToolError(json.dumps(result, default=str))
         affected = (result.get("RestApiResponse") or {}).get("task_instances") or []
@@ -1343,7 +1426,7 @@ async def task_log_full(
     task_id: str,
     try_number: Optional[str] = None,
     map_index: Optional[str] = None,
-) -> str:
+) -> ResourceResult:
     """Full task log body. Returned by get_task_logs as resource_uri."""
     try_num = int(try_number) if try_number else None
     result = await tools.get_task_logs(
@@ -1356,8 +1439,8 @@ async def task_log_full(
         map_index=int(map_index) if map_index else None,
     )
     if "error" in result:
-        return f"Error fetching log: {result['error']}"
-    return str(result.get("log_text", ""))
+        return _read(f"Error fetching log: {result['error']}", "text/plain")
+    return _read(str(result.get("log_text", "")), "text/plain")
 
 
 @mcp.resource(
@@ -1367,14 +1450,15 @@ async def task_log_full(
 )
 async def dag_source(
     environment_name: str, dag_id: str, version_number: Optional[str] = None
-) -> str:
+) -> ResourceResult:
     """A DAG's source, at a version on Airflow 3. Returned by dag_changes."""
     result = await tools.get_dag_source(
         environment_name, dag_id, int(version_number) if version_number else None
     )
     if "error" in result:
-        return f"Error fetching source: {result['error']}"
-    return str((result.get("RestApiResponse") or {}).get("content") or "")
+        return _read(f"Error fetching source: {result['error']}", "text/plain")
+    source = str((result.get("RestApiResponse") or {}).get("content") or "")
+    return _read(source, "text/plain", VERSIONED_SOURCE_TTL_SECONDS if version_number else 0)
 
 
 @mcp.resource(
@@ -1393,7 +1477,7 @@ async def dag_runs_page(
     state: Optional[str] = None,
     execution_date_gte: Optional[str] = None,
     execution_date_lte: Optional[str] = None,
-) -> str:
+) -> ResourceResult:
     """Follow-up slice of list_dag_runs. Same envelope as the tool."""
     result = await tools.list_dag_runs(
         environment_name=environment_name,
@@ -1406,7 +1490,7 @@ async def dag_runs_page(
         page=int(page) if page else 1,
         page_size=int(page_size) if page_size else DEFAULT_PAGE_SIZE,
     )
-    return json.dumps(result, default=str)
+    return _read(json.dumps(result, default=str), "application/json")
 
 
 @mcp.resource(
@@ -1437,7 +1521,7 @@ async def task_instances_page(
     duration_gte: Optional[str] = None,
     duration_lte: Optional[str] = None,
     order_by: Optional[str] = "-start_date",
-) -> str:
+) -> ResourceResult:
     """Follow-up slice of list_task_instances. Same envelope as the tool."""
     # The wildcards ('~') don't survive URL path matching cleanly; treat them
     # as None to fall back to the wildcard behavior on the tool side.
@@ -1465,7 +1549,7 @@ async def task_instances_page(
         page=int(page) if page else 1,
         page_size=int(page_size) if page_size else DEFAULT_PAGE_SIZE,
     )
-    return json.dumps(result, default=str)
+    return _read(json.dumps(result, default=str), "application/json")
 
 
 # Expert Guidance Tools

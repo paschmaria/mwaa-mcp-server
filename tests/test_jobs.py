@@ -147,7 +147,7 @@ async def test_diagnose_missing_run_is_a_tool_error(airflow):
         result = await client.call_tool_mcp(
             "diagnose_dag_run", {"environment_name": "env", "dag_id": "etl", "dag_run_id": "r1"}
         )
-    assert result.isError is True
+    assert result.is_error is True
 
 
 @pytest.mark.asyncio
@@ -207,8 +207,9 @@ async def test_rerun_dry_run_clears_nothing(airflow):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
 @pytest.mark.parametrize("action,applied", [("accept", True), ("decline", False)])
-async def test_rerun_apply_asks_first(airflow, action, applied):
+async def test_rerun_apply_asks_first(airflow, action, applied, mode):
     bodies = []
     airflow(
         {
@@ -222,14 +223,16 @@ async def test_rerun_apply_asks_first(airflow, action, applied):
         asked.append(message)
         return ElicitResult(action=action, content={"value": True} if action == "accept" else None)
 
-    async with Client(server.mcp, elicitation_handler=handler) as client:
+    async with Client(server.mcp, elicitation_handler=handler, mode=mode) as client:
         result = await client.call_tool_mcp(
             "rerun_failed_tasks",
             {"environment_name": "env", "dag_id": "etl", "dag_run_id": "r1", "dry_run": False},
         )
     assert "load, report" in asked[0] and "'etl'" in asked[0] and "'env'" in asked[0]
-    assert [b["dry_run"] for b in bodies] == ([True, False] if applied else [True])
-    assert result.isError is (not applied)
+    # A 2026-07-28 retry runs the tool again, so it previews again before clearing.
+    previews = [True] if mode == "legacy" else [True, True]
+    assert [b["dry_run"] for b in bodies] == previews + ([False] if applied else [])
+    assert result.is_error is (not applied)
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
 """Progress notifications and bounded waits."""
 
+import asyncio
 import itertools
 import subprocess
 import sys
@@ -23,9 +24,21 @@ def mwaa(monkeypatch):
     return client
 
 
+_real_sleep = asyncio.sleep
+
+
+async def _yield(*args, **kwargs):
+    await _real_sleep(0)
+
+
+def _instant_sleep():
+    # Patches asyncio.sleep for everyone, so still yield: the tasks worker polls with it.
+    return AsyncMock(side_effect=_yield)
+
+
 @pytest.fixture
 def no_sleep():
-    with patch.object(tools_module.asyncio, "sleep", AsyncMock()) as sleep:
+    with patch.object(tools_module.asyncio, "sleep", _instant_sleep()) as sleep:
         yield sleep
 
 
@@ -101,7 +114,9 @@ async def test_wait_tool_sends_progress_notifications(mwaa, no_sleep):
     async def on_progress(progress, total, message):
         notes.append(message)
 
-    async with Client(server.mcp, progress_handler=on_progress) as client:
+    # This process imports fastmcp_tasks, so a 2026-07-28 client here would run the wait as
+    # a background task (progress then goes to the task status). Legacy runs it in the call.
+    async with Client(server.mcp, progress_handler=on_progress, mode="legacy") as client:
         result = await client.call_tool(
             "wait_for_dag_run", {"environment_name": "env", "dag_id": "d", "dag_run_id": "r1"}
         )
@@ -120,7 +135,7 @@ async def test_wait_tool_surfaces_api_errors(mwaa, no_sleep):
         result = await client.call_tool_mcp(
             "wait_for_dag_run", {"environment_name": "env", "dag_id": "d", "dag_run_id": "r1"}
         )
-    assert result.isError is True and "nope" in result.content[0].text
+    assert result.is_error is True and "nope" in result.content[0].text
 
 
 @pytest.mark.asyncio
@@ -139,17 +154,21 @@ async def test_list_environments_reports_progress_per_environment(mwaa):
 
 @pytest.mark.asyncio
 async def test_waits_offer_background_tasks_when_task_support_is_installed():
-    pytest.importorskip("docket")
+    pytest.importorskip("fastmcp_tasks")
     async with Client(server.mcp) as client:
-        tools = {t.name: t for t in await client.list_tools()}
+        assert client.protocol_version == "2026-07-28"
+        extensions = client.server_capabilities.extensions or {}
+    assert "io.modelcontextprotocol/tasks" in extensions
     for name in ("wait_for_dag_run", "wait_for_environment"):
-        assert tools[name].execution.taskSupport == "optional"
+        tool = await server.mcp.get_tool(name)
+        assert tool.task_config.mode == "optional"
 
 
 BACKGROUND_TASK_SCRIPT = """
 import asyncio
 from unittest.mock import AsyncMock, Mock, patch
 from fastmcp import Client
+from fastmcp_tasks import call_tool_task
 from mwaa_mcp_server import server, tools
 
 server.tools.mwaa_client = Mock()
@@ -159,23 +178,32 @@ server.tools.mwaa_client.invoke_rest_api.side_effect = [
 
 async def main():
     async with Client(server.mcp) as client:
-        task = await client.call_tool(
+        task = await call_tool_task(
+            client,
             "wait_for_dag_run",
             {"environment_name": "env", "dag_id": "d", "dag_run_id": "r1"},
-            task=True,
         )
         result = await task.result()
     print(result.structured_content["state"], result.structured_content["polls"])
 
-with patch.object(tools.asyncio, "sleep", AsyncMock()):
+real_sleep = asyncio.sleep
+
+async def instant(*args, **kwargs):
+    await real_sleep(0)
+
+with patch.object(tools.asyncio, "sleep", AsyncMock(side_effect=instant)):
     asyncio.run(main())
 """
 
 
 def test_wait_runs_as_a_background_task():
     # A fresh process: FastMCP starts its Docket worker with the first client session.
-    pytest.importorskip("docket")
+    pytest.importorskip("fastmcp_tasks")
     out = subprocess.run(
-        [sys.executable, "-c", BACKGROUND_TASK_SCRIPT], capture_output=True, text=True, check=True
+        [sys.executable, "-c", BACKGROUND_TASK_SCRIPT],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
     )
     assert out.stdout.split() == ["success", "2"]

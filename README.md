@@ -59,7 +59,9 @@ alongside the general server when you work on Airflow pipelines on MWAA.
   (`isError: true`) whose text is the error payload, including Airflow's status code and body.
 - **Confirmation before destructive actions** - `delete_environment`, `update_environment`, `rerun_failed_tasks` and
   `clear_task_instances` (when not a dry run) ask the user to confirm through MCP elicitation,
-  naming the environment, DAG run and, for a clear, the task instances it would reset. A
+  naming the environment, DAG run and, for a clear, the task instances it would reset. On a
+  2026-07-28 connection the question comes back as an `input_required` result and the client
+  retries with the answer; older protocol versions get a server-initiated prompt. A
   declined or cancelled prompt changes nothing. A client without elicitation must pass
   `confirm: true`, which the agent should only do once the user has agreed; a client that
   can prompt is always prompted, whatever `confirm` says.
@@ -68,7 +70,7 @@ alongside the general server when you work on Airflow pipelines on MWAA.
   progress notification after each poll. Each takes `timeout_seconds` (capped at 3600) and
   returns `timed_out: true` with the last state seen if it runs out. With FastMCP's task
   support installed (`pip install "fastmcp[tasks]"`), both can also run as background tasks
-  (SEP-1686) for clients that ask. `list_environments` reports progress per environment.
+  (the `io.modelcontextprotocol/tasks` extension) for 2026-07-28 clients that ask. `list_environments` reports progress per environment.
 - **Whole-job tools** - `diagnose_dag_run` goes from a run to its failed tasks, the error
   lines in their logs and suggested next steps, with a resource link to each full log.
   `rerun_failed_tasks` clears only a run's failed tasks and what they blocked (a dry run by
@@ -78,10 +80,17 @@ alongside the general server when you work on Airflow pipelines on MWAA.
   two runs on Airflow 2, which keeps no versions.
 - **Resource links** - Results that point to a fuller payload (a full log, the next page of
   a list, a DAG version's source) carry a `resource_link` content block for each one.
-- **Stateless and traceable** - `tools/list` returns tools in the same order every time. No
-  state is kept between calls: follow-up URIs encode everything needed to fetch them, and
-  the HTTP transport runs stateless. A W3C `traceparent` / `tracestate` in a request's
-  `_meta` parents the server's OpenTelemetry span.
+- **Stateless and traceable** - The server speaks MCP 2026-07-28 (no `initialize`, discovery
+  through `server/discover`, `subscriptions/listen` accepted though this server never
+  changes its lists or resources) and every earlier protocol version for
+  older clients. `tools/list` returns tools in the same order every time. No state is kept
+  between calls: follow-up URIs encode everything needed to fetch them, and the HTTP
+  transport runs stateless. A W3C `traceparent` / `tracestate` in a request's `_meta`
+  parents the server's OpenTelemetry span.
+- **Cache hints** - Lists (`tools/list`, `resources/list` and the rest) say clients may reuse
+  them for 5 minutes (`ttlMs`, `cacheScope: "private"`). Reads of live Airflow data (logs,
+  run and task-instance pages, the current DAG source) say `ttlMs: 0`; a DAG source at a
+  given version may be reused for an hour.
 
 ### Read-only mode
 
@@ -94,7 +103,7 @@ register them.
 ## Prerequisites
 
 - **AWS credentials** with the permissions listed under [Required AWS Permissions](#required-aws-permissions)
-- **Python** 3.10 or higher, or Docker
+- **Python** 3.11 or higher, or Docker
 - **[uv](https://docs.astral.sh/uv/)** (recommended) for `uvx`
 
 ## Installation
