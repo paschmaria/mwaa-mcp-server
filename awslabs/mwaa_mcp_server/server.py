@@ -3,10 +3,11 @@
 import json
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set, TypeVar
 
 from fastmcp import FastMCP
 from fastmcp.server.apps import AppConfig, ResourceCSP
+from mcp.types import ToolAnnotations
 
 from .pagination import DEFAULT_PAGE_SIZE
 from .tools import MWAATools
@@ -27,6 +28,8 @@ _UI_CSP = ResourceCSP(
     resource_domains=["https://unpkg.com", "https://esm.sh"],
 )
 
+F = TypeVar("F", bound=Callable[..., Any])
+
 # Set up logging
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=getattr(logging, os.getenv("FASTMCP_LOG_LEVEL", "ERROR")))
@@ -40,9 +43,43 @@ mcp = FastMCP(
 # Initialize tools
 tools = MWAATools()
 
+# Write tools are not registered at all unless MWAA_MCP_READONLY=false.
+READ_ONLY = tools.readonly
+WRITE_TOOLS: Set[str] = set()
+
+
+def _tool(
+    name: str,
+    title: str,
+    *,
+    read_only: bool = True,
+    destructive: bool = False,
+    idempotent: bool = True,
+    open_world: bool = True,
+    **kwargs: Any,
+) -> Callable[[F], F]:
+    """Register a tool with accurate annotations; skip write tools in read-only mode."""
+    annotations = ToolAnnotations(
+        title=title,
+        readOnlyHint=read_only,
+        destructiveHint=destructive,
+        idempotentHint=idempotent,
+        openWorldHint=open_world,
+    )
+
+    def decorator(fn: F) -> F:
+        if not read_only:
+            WRITE_TOOLS.add(name)
+            if READ_ONLY:
+                return fn
+        mcp.tool(name=name, title=title, annotations=annotations, **kwargs)(fn)
+        return fn
+
+    return decorator
+
 
 # Environment Management Tools
-@mcp.tool(name="list_environments")
+@_tool("list_environments", "List MWAA environments")
 async def list_environments(
     max_results: Optional[int] = None,
 ) -> Dict[str, Any]:
@@ -58,7 +95,7 @@ async def list_environments(
     return await tools.list_environments(max_results_int)
 
 
-@mcp.tool(name="get_environment")
+@_tool("get_environment", "Get MWAA environment")
 async def get_environment(
     name: str,
 ) -> Dict[str, Any]:
@@ -74,7 +111,7 @@ async def get_environment(
     return await tools.get_environment(name)
 
 
-@mcp.tool(name="create_environment")
+@_tool("create_environment", "Create MWAA environment", read_only=False, idempotent=False)
 async def create_environment(
     name: str,
     dag_s3_path: str,
@@ -146,7 +183,13 @@ async def create_environment(
     )
 
 
-@mcp.tool(name="update_environment")
+@_tool(
+    "update_environment",
+    "Update MWAA environment",
+    read_only=False,
+    destructive=True,
+    idempotent=False,
+)
 async def update_environment(
     name: str,
     dag_s3_path: Optional[str] = None,
@@ -217,7 +260,7 @@ async def update_environment(
     )
 
 
-@mcp.tool(name="delete_environment")
+@_tool("delete_environment", "Delete MWAA environment", read_only=False, destructive=True)
 async def delete_environment(
     name: str,
 ) -> Dict[str, Any]:
@@ -232,7 +275,7 @@ async def delete_environment(
     return await tools.delete_environment(name)
 
 
-@mcp.tool(name="create_cli_token")
+@_tool("create_cli_token", "Create Airflow CLI token", read_only=False, idempotent=False)
 async def create_cli_token(
     name: str,
 ) -> Dict[str, Any]:
@@ -247,7 +290,12 @@ async def create_cli_token(
     return await tools.create_cli_token(name)
 
 
-@mcp.tool(name="create_web_login_token")
+@_tool(
+    "create_web_login_token",
+    "Create Airflow web login token",
+    read_only=False,
+    idempotent=False,
+)
 async def create_web_login_token(
     name: str,
 ) -> Dict[str, Any]:
@@ -263,7 +311,7 @@ async def create_web_login_token(
 
 
 # Airflow API Tools
-@mcp.tool(name="list_dags")
+@_tool("list_dags", "List DAGs")
 async def list_dags(
     environment_name: str,
     limit: Optional[int] = 100,
@@ -293,7 +341,7 @@ async def list_dags(
     )
 
 
-@mcp.tool(name="get_dag")
+@_tool("get_dag", "Get DAG")
 async def get_dag(
     environment_name: str,
     dag_id: str,
@@ -310,7 +358,7 @@ async def get_dag(
     return await tools.get_dag(environment_name, dag_id)
 
 
-@mcp.tool(name="get_dag_source")
+@_tool("get_dag_source", "Get DAG source")
 async def get_dag_source(
     environment_name: str,
     dag_id: str,
@@ -327,7 +375,7 @@ async def get_dag_source(
     return await tools.get_dag_source(environment_name, dag_id)
 
 
-@mcp.tool(name="trigger_dag_run")
+@_tool("trigger_dag_run", "Trigger DAG run", read_only=False, idempotent=False)
 async def trigger_dag_run(
     environment_name: str,
     dag_id: str,
@@ -350,7 +398,13 @@ async def trigger_dag_run(
     return await tools.trigger_dag_run(environment_name, dag_id, dag_run_id, conf, note)
 
 
-@mcp.tool(name="clear_task_instances")
+@_tool(
+    "clear_task_instances",
+    "Clear task instances",
+    read_only=False,
+    destructive=True,
+    idempotent=False,
+)
 async def clear_task_instances(
     environment_name: str,
     dag_id: str,
@@ -400,7 +454,7 @@ async def clear_task_instances(
     )
 
 
-@mcp.tool(name="get_dag_run")
+@_tool("get_dag_run", "Get DAG run")
 async def get_dag_run(
     environment_name: str,
     dag_id: str,
@@ -419,7 +473,7 @@ async def get_dag_run(
     return await tools.get_dag_run(environment_name, dag_id, dag_run_id)
 
 
-@mcp.tool(name="list_dag_runs")
+@_tool("list_dag_runs", "List DAG runs")
 async def list_dag_runs(
     environment_name: str,
     dag_id: str,
@@ -467,7 +521,7 @@ async def list_dag_runs(
     )
 
 
-@mcp.tool(name="get_task_instance")
+@_tool("get_task_instance", "Get task instance")
 async def get_task_instance(
     environment_name: str,
     dag_id: str,
@@ -488,7 +542,7 @@ async def get_task_instance(
     return await tools.get_task_instance(environment_name, dag_id, dag_run_id, task_id)
 
 
-@mcp.tool(name="get_task_logs")
+@_tool("get_task_logs", "Get task logs")
 async def get_task_logs(
     environment_name: str,
     dag_id: str,
@@ -523,10 +577,7 @@ async def get_task_logs(
     )
 
 
-@mcp.tool(
-    name="get_dag_graph",
-    app=AppConfig(resource_uri=DAG_GRAPH_URI),
-)
+@_tool("get_dag_graph", "Get DAG graph", app=AppConfig(resource_uri=DAG_GRAPH_URI))
 async def get_dag_graph(
     environment_name: str,
     dag_id: str,
@@ -565,10 +616,7 @@ async def dag_graph_ui() -> str:
     return DAG_GRAPH_HTML
 
 
-@mcp.tool(
-    name="get_dag_run_heatmap",
-    app=AppConfig(resource_uri=RUN_HEATMAP_URI),
-)
+@_tool("get_dag_run_heatmap", "DAG run heatmap", app=AppConfig(resource_uri=RUN_HEATMAP_URI))
 async def get_dag_run_heatmap(
     environment_name: str,
     dag_id: str,
@@ -605,7 +653,7 @@ async def run_heatmap_ui() -> str:
     return RUN_HEATMAP_HTML
 
 
-@mcp.tool(name="list_recent_failures")
+@_tool("list_recent_failures", "List recent failures")
 async def list_recent_failures(
     environment_name: str,
     dag_id: Optional[str] = None,
@@ -640,7 +688,7 @@ async def list_recent_failures(
     )
 
 
-@mcp.tool(name="summarize_task_failure")
+@_tool("summarize_task_failure", "Summarize task failure")
 async def summarize_task_failure(
     environment_name: str,
     dag_id: str,
@@ -680,7 +728,7 @@ async def summarize_task_failure(
     )
 
 
-@mcp.tool(name="list_task_instances")
+@_tool("list_task_instances", "List task instances")
 async def list_task_instances(
     environment_name: str,
     dag_id: Optional[str] = None,
@@ -769,7 +817,7 @@ async def list_task_instances(
     )
 
 
-@mcp.tool(name="list_connections")
+@_tool("list_connections", "List Airflow connections")
 async def list_connections(
     environment_name: str,
     limit: Optional[int] = 100,
@@ -791,7 +839,7 @@ async def list_connections(
     return await tools.list_connections(environment_name, limit_int, offset_int)
 
 
-@mcp.tool(name="list_variables")
+@_tool("list_variables", "List Airflow variables")
 async def list_variables(
     environment_name: str,
     limit: Optional[int] = 100,
@@ -813,7 +861,7 @@ async def list_variables(
     return await tools.list_variables(environment_name, limit_int, offset_int)
 
 
-@mcp.tool(name="get_import_errors")
+@_tool("get_import_errors", "Get DAG import errors")
 async def get_import_errors(
     environment_name: str,
     limit: Optional[int] = 100,
@@ -953,7 +1001,7 @@ async def task_instances_page(
 
 
 # Expert Guidance Tools
-@mcp.tool(name="airflow_best_practices")
+@_tool("airflow_best_practices", "Airflow best practices", open_world=False)
 async def airflow_best_practices() -> str:
     """Get MWAA and Apache Airflow best practices guidance.
 
@@ -968,7 +1016,7 @@ async def airflow_best_practices() -> str:
     return AIRFLOW_BEST_PRACTICES
 
 
-@mcp.tool(name="dag_design_guidance")
+@_tool("dag_design_guidance", "DAG design guidance", open_world=False)
 async def dag_design_guidance() -> str:
     """Get detailed guidance on designing efficient Airflow DAGs.
 

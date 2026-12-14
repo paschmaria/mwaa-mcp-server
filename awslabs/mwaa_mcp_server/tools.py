@@ -401,6 +401,7 @@ class MWAATools:
 
     async def create_cli_token(self, name: str) -> Dict[str, Any]:
         """Create a CLI token for the environment."""
+        self._check_readonly("create_cli_token")
         try:
             response = self.mwaa_client.create_cli_token(Name=name)
             return {
@@ -414,6 +415,7 @@ class MWAATools:
 
     async def create_web_login_token(self, name: str) -> Dict[str, Any]:
         """Create a web login token for the environment."""
+        self._check_readonly("create_web_login_token")
         try:
             response = self.mwaa_client.create_web_login_token(Name=name)
             return {

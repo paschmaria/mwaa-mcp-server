@@ -29,6 +29,20 @@ This MCP server provides comprehensive tools for managing MWAA environments and 
 - **Best Practices** - Get MWAA and Airflow best practices
 - **DAG Design** - Expert guidance on workflow design patterns
 
+### For agents
+
+- **Tool annotations** - Every tool carries a title and `readOnlyHint`, `destructiveHint`,
+  `idempotentHint` and `openWorldHint`, so clients can tell reads from writes and decide
+  what needs approval.
+
+### Read-only mode
+
+Read-only mode is on by default. The write tools are then not registered at all, so a client
+never sees them: `create_environment`, `update_environment`, `delete_environment`,
+`trigger_dag_run`, `clear_task_instances`, and `create_cli_token` and `create_web_login_token`
+(a CLI or web token lets its holder run anything in Airflow). Set `MWAA_MCP_READONLY=false` to
+register them.
+
 ## Prerequisites
 
 - **AWS Credentials**: Configure AWS credentials with appropriate permissions for MWAA
@@ -43,7 +57,7 @@ This MCP server provides comprehensive tools for managing MWAA environments and 
 
 - `AWS_PROFILE` - AWS credential profile to use (default: uses AWS credential chain)
 - `AWS_REGION` - AWS region for MWAA operations (default: us-east-1)
-- `MWAA_MCP_READONLY` - Set to "true" for read-only mode
+- `MWAA_MCP_READONLY` - Read-only mode, on by default. Set to `false` to register the write tools (see [Read-only mode](#read-only-mode))
 - `FASTMCP_LOG_LEVEL` - Logging level: ERROR, WARNING, INFO, DEBUG (default: ERROR)
 - `MWAA_MCP_TRANSPORT` - `stdio` (default) or `streamable-http`; `--transport` overrides it
 
