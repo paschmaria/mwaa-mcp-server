@@ -78,6 +78,10 @@ alongside the general server when you work on Airflow pipelines on MWAA.
   two runs on Airflow 2, which keeps no versions.
 - **Resource links** - Results that point to a fuller payload (a full log, the next page of
   a list, a DAG version's source) carry a `resource_link` content block for each one.
+- **Stateless and traceable** - `tools/list` returns tools in the same order every time. No
+  state is kept between calls: follow-up URIs encode everything needed to fetch them, and
+  the HTTP transport runs stateless. A W3C `traceparent` / `tracestate` in a request's
+  `_meta` parents the server's OpenTelemetry span.
 
 ### Read-only mode
 
