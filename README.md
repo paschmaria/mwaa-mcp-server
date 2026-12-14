@@ -81,7 +81,8 @@ alongside the general server when you work on Airflow pipelines on MWAA.
 - **Resource links** - Results that point to a fuller payload (a full log, the next page of
   a list, a DAG version's source) carry a `resource_link` content block for each one.
 - **Stateless and traceable** - The server speaks MCP 2026-07-28 (no `initialize`, discovery
-  through `server/discover`, `subscriptions/listen`) and every earlier protocol version for
+  through `server/discover`, `subscriptions/listen` accepted though this server never
+  changes its lists or resources) and every earlier protocol version for
   older clients. `tools/list` returns tools in the same order every time. No state is kept
   between calls: follow-up URIs encode everything needed to fetch them, and the HTTP
   transport runs stateless. A W3C `traceparent` / `tracestate` in a request's `_meta`

@@ -17,9 +17,7 @@ from fastmcp.tools import ToolResult
 from fastmcp.utilities.json_schema import compress_schema
 from fastmcp.utilities.tasks import TaskConfig
 from mcp.types import (
-    ClientCapabilities,
     ContentBlock,
-    ElicitationCapability,
     ElicitRequest,
     ElicitRequestFormParams,
     ElicitResult,
@@ -189,11 +187,15 @@ def _linked(result: BaseModel) -> ToolResult:
 
 
 def _can_elicit(ctx: Context) -> bool:
+    """Whether the client takes form-mode elicitation (an empty capability means form)."""
     try:
-        wanted = ClientCapabilities(elicitation=ElicitationCapability())
-        return ctx.session.check_client_capability(wanted)
+        caps = ctx.session.client_capabilities
     except RuntimeError:
         return False
+    elicitation = caps.elicitation if caps is not None else None
+    if elicitation is None:
+        return False
+    return elicitation.form is not None or elicitation.url is None
 
 
 def _is_modern(ctx: Context) -> bool:
@@ -229,8 +231,9 @@ async def _confirm(
     client that cannot be asked falls back to an explicit ``confirm=true`` argument.
     On 2026-07-28 connections the question is asked as a multi round-trip request: the
     retry must carry back the sealed ``requestState`` minted for this exact question and
-    ``detail`` (the SDK also binds it to the tool, its arguments and the caller) and an
-    accepted, ticked answer. Anything else asks again or refuses.
+    ``detail`` (the SDK also binds it to the tool and its arguments, with a 10-minute
+    expiry) and an accepted, ticked answer. Anything else asks again or refuses. The state
+    is not single-use: within its expiry, the same approved call can be retried.
     """
     if not _can_elicit(ctx):
         if confirm:

@@ -18,7 +18,7 @@ Built on FastMCP 4 and the MCP Python SDK v2, and speaks the 2026-07-28 protocol
 
 ### Added
 - MCP 2026-07-28 alongside every earlier protocol version: stateless requests with no `initialize`, `server/discover`, `subscriptions/listen`, and `resultType` on every result.
-- Confirmations for `delete_environment`, `update_environment`, `clear_task_instances` and `rerun_failed_tasks` use multi round-trip requests on 2026-07-28 connections: the tool returns an `input_required` result asking the question, and runs only when the client retries with an accepted answer and the sealed request state minted for that exact question. Older connections keep the server-initiated prompt; clients that cannot prompt still need `confirm: true`.
+- Confirmations for `delete_environment`, `update_environment`, `clear_task_instances` and `rerun_failed_tasks` use multi round-trip requests on 2026-07-28 connections: the tool returns an `input_required` result asking the question, and runs only when the client retries with an accepted answer and the sealed request state minted for that exact question and those arguments (valid for 10 minutes, not single-use). Older connections keep the server-initiated prompt; clients that cannot prompt still need `confirm: true`.
 - Cache hints (`ttlMs`, `cacheScope`): lists may be reused for 5 minutes; reads of live Airflow data are stale at once; a DAG source at a given version may be reused for an hour. All hints are `private`.
 
 ### Fixed

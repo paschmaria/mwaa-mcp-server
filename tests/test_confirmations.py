@@ -14,8 +14,9 @@ import pytest
 from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 from fastmcp.exceptions import ToolError
+from mcp.types import ClientCapabilities, ElicitationCapability, InputRequiredResult
 from mcp.types import ElicitResult as WireElicitResult
-from mcp.types import InputRequiredResult
+from mcp_types import FormElicitationCapability, UrlElicitationCapability
 
 from mwaa_mcp_server import server
 
@@ -167,9 +168,11 @@ async def test_clear_apply_declined_only_dry_runs(mwaa, era):
     assert False not in [b["dry_run"] for b in _bodies(mwaa)]
 
 
-def _modern_ctx(state=None, answer=None):
+def _modern_ctx(state=None, answer=None, elicitation=None):
     session = Mock()
-    session.check_client_capability.return_value = True
+    session.client_capabilities = ClientCapabilities(
+        elicitation=elicitation if elicitation is not None else ElicitationCapability()
+    )
     return SimpleNamespace(
         session=session,
         request_context=SimpleNamespace(protocol_version="2026-07-28"),
@@ -238,3 +241,15 @@ async def test_modern_clear_asks_again_when_the_affected_set_changes_past_the_sh
     assert result.is_error is False
     assert len(handler.asked) == 2 and handler.asked[0] == handler.asked[1]
     assert [b["dry_run"] for b in _bodies(mwaa)] == [True, True, True, False]
+
+
+@pytest.mark.asyncio
+async def test_url_only_elicitation_client_is_not_sent_a_form_and_needs_confirm():
+    url_only = ElicitationCapability(url=UrlElicitationCapability())
+    with pytest.raises(ToolError, match="confirm=true"):
+        await server._confirm(_modern_ctx(elicitation=url_only), QUESTION, confirm=False)
+    assert await server._confirm(_modern_ctx(elicitation=url_only), QUESTION, True) is None
+    form = ElicitationCapability(form=FormElicitationCapability(), url=UrlElicitationCapability())
+    assert isinstance(
+        await server._confirm(_modern_ctx(elicitation=form), QUESTION, True), InputRequiredResult
+    )
