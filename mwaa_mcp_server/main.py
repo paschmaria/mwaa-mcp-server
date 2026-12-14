@@ -12,15 +12,7 @@ from .http_auth import BearerAuthMiddleware, load_tokens
 from .server import mcp
 
 # Hidden over HTTP: they change MWAA or mint Airflow credentials for the caller.
-HTTP_DISABLED_TOOLS = {
-    "create_environment",
-    "update_environment",
-    "delete_environment",
-    "trigger_dag_run",
-    "clear_task_instances",
-    "create_cli_token",
-    "create_web_login_token",
-}
+HTTP_DISABLED_TOOLS = set(server.WRITE_TOOLS)
 
 
 def create_http_app() -> Any:

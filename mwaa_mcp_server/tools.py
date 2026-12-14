@@ -1,10 +1,16 @@
 """MWAA MCP Server Tools - Implementation of MWAA operations."""
 
+import asyncio
+import difflib
 import json
 import logging
 import os
+import statistics
+import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+from urllib.parse import quote
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -12,6 +18,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from .log_summary import summarize_log
 from .pagination import (
     DEFAULT_PAGE_SIZE,
+    build_resource_uri,
     encode_log_resource_uri,
     extract_log_text,
     truncate_log_text,
@@ -22,6 +29,90 @@ logger = logging.getLogger(__name__)
 
 # Terminal task/run states considered "done failing" for diagnostic tools.
 FAILURE_STATES = {"failed", "upstream_failed"}
+
+DAG_RUN_TERMINAL_STATES = {"success", "failed"}
+ENVIRONMENT_TRANSITIONAL_STATUSES = {
+    "CREATING",
+    "UPDATING",
+    "DELETING",
+    "ROLLING_BACK",
+    "CREATING_SNAPSHOT",
+    "PENDING",
+    "MAINTENANCE",
+}
+MAX_WAIT_SECONDS = 3600
+MIN_POLL_SECONDS = 5
+# Airflow's default [api] maximum_page_limit.
+API_PAGE_LIMIT = 100
+DIFF_INLINE_LINES = 200
+TASK_BASELINE_RUNS = 10
+
+
+def _parse_time(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _duration(run: Dict[str, Any]) -> Optional[float]:
+    start, end = _parse_time(run.get("start_date")), _parse_time(run.get("end_date"))
+    if start is None or end is None:
+        return None
+    return (end - start).total_seconds()
+
+
+def _run_version(run: Dict[str, Any]) -> Optional[int]:
+    """The newest DAG version a run used (Airflow 3 lists them on the run)."""
+    numbers = [v.get("version_number") for v in run.get("dag_versions") or []]
+    numbers = [n for n in numbers if isinstance(n, int)]
+    return max(numbers) if numbers else None
+
+
+# Called as progress(done, total, message); the server passes ctx.report_progress.
+Progress = Callable[[float, Optional[float], Optional[str]], Awaitable[None]]
+
+
+async def _report(
+    progress: Optional[Progress], done: float, total: Optional[float], message: str
+) -> None:
+    if progress is not None:
+        await progress(done, total, message)
+
+
+async def _poll(
+    fetch: Callable[[], Awaitable[Dict[str, Any]]],
+    is_done: Callable[[Dict[str, Any]], bool],
+    describe: Callable[[Dict[str, Any]], str],
+    timeout_seconds: int,
+    poll_interval_seconds: int,
+    progress: Optional[Progress],
+) -> Dict[str, Any]:
+    """Call ``fetch`` until ``is_done`` or the timeout; report progress after every poll."""
+    timeout = max(1, min(int(timeout_seconds), MAX_WAIT_SECONDS))
+    interval = max(MIN_POLL_SECONDS, int(poll_interval_seconds))
+    started = time.monotonic()
+    polls = 0
+    while True:
+        latest = await fetch()
+        polls += 1
+        elapsed = time.monotonic() - started
+        if "error" in latest:
+            return latest
+        done = is_done(latest)
+        await _report(progress, min(elapsed, timeout), timeout, describe(latest))
+        if done or elapsed >= timeout:
+            return {
+                "latest": latest,
+                "finished": done,
+                "timed_out": not done,
+                "elapsed_seconds": round(elapsed, 1),
+                "polls": polls,
+                "timeout_seconds": timeout,
+            }
+        await asyncio.sleep(min(interval, max(0.0, timeout - elapsed)))
 
 
 def _derive_execution_date(ti: Dict[str, Any]) -> str:
@@ -148,7 +239,8 @@ class MWAATools:
     def __init__(self) -> None:
         """Initialize MWAA tools with AWS clients."""
         self.region = os.getenv("AWS_REGION", "us-east-1")
-        self.readonly = os.getenv("MWAA_MCP_READONLY", "true").lower() == "true"
+        readonly = os.getenv("MWAA_MCP_READONLY", "true").strip().lower()
+        self.readonly = readonly not in ("false", "0", "no", "off")
 
         self.mwaa_client = boto3.client("mwaa", region_name=self.region)
 
@@ -242,7 +334,9 @@ class MWAATools:
             return {"error": str(e)}
 
     # Environment Management Methods
-    async def list_environments(self, max_results: Optional[int] = None) -> Dict[str, Any]:
+    async def list_environments(
+        self, max_results: Optional[int] = None, progress: Optional[Progress] = None
+    ) -> Dict[str, Any]:
         """List MWAA environments."""
         try:
             kwargs: Dict[str, Any] = {}
@@ -251,8 +345,10 @@ class MWAATools:
 
             response = self.mwaa_client.list_environments(**kwargs)
 
+            names = response.get("Environments", [])
             environments = []
-            for env_name in response.get("Environments", []):
+            for done, env_name in enumerate(names):
+                await _report(progress, done, len(names), f"Describing {env_name}")
                 try:
                     env_details = await self.get_environment(env_name)
                     environments.append(
@@ -298,6 +394,37 @@ class MWAATools:
         except (ClientError, BotoCoreError) as e:
             logger.error("Error getting environment %s: %s", name, e)
             return {"error": str(e)}
+
+    async def wait_for_environment(
+        self,
+        name: str,
+        timeout_seconds: int = 1800,
+        poll_interval_seconds: int = 30,
+        progress: Optional[Progress] = None,
+    ) -> Dict[str, Any]:
+        """Poll an environment until its status settles (or it is gone) or the timeout."""
+
+        async def fetch() -> Dict[str, Any]:
+            result = await self.get_environment(name)
+            if "ResourceNotFoundException" in str(result.get("error", "")):
+                return {"Environment": {"Name": name, "Status": "DELETED"}}
+            return result
+
+        def status(r: Dict[str, Any]) -> str:
+            return str(r["Environment"].get("Status"))
+
+        polled = await _poll(
+            fetch,
+            lambda r: status(r) not in ENVIRONMENT_TRANSITIONAL_STATUSES,
+            lambda r: f"{name}: {status(r)}",
+            timeout_seconds,
+            poll_interval_seconds,
+            progress,
+        )
+        if "error" in polled:
+            return polled
+        env = polled.pop("latest")["Environment"]
+        return {"name": name, "status": env.get("Status"), **polled, "environment": env}
 
     async def create_environment(self, **kwargs: Any) -> Dict[str, Any]:
         """Create a new MWAA environment."""
@@ -392,6 +519,7 @@ class MWAATools:
 
     async def create_cli_token(self, name: str) -> Dict[str, Any]:
         """Create a CLI token for the environment."""
+        self._check_readonly("create_cli_token")
         try:
             response = self.mwaa_client.create_cli_token(Name=name)
             return {
@@ -405,6 +533,7 @@ class MWAATools:
 
     async def create_web_login_token(self, name: str) -> Dict[str, Any]:
         """Create a web login token for the environment."""
+        self._check_readonly("create_web_login_token")
         try:
             response = self.mwaa_client.create_web_login_token(Name=name)
             return {
@@ -539,6 +668,42 @@ class MWAATools:
             environment_name, "GET", f"/dags/{dag_id}/dagRuns/{dag_run_id}"
         )
 
+    async def wait_for_dag_run(
+        self,
+        environment_name: str,
+        dag_id: str,
+        dag_run_id: str,
+        timeout_seconds: int = 600,
+        poll_interval_seconds: int = 15,
+        progress: Optional[Progress] = None,
+    ) -> Dict[str, Any]:
+        """Poll a DAG run until it succeeds or fails, or the timeout."""
+
+        async def fetch() -> Dict[str, Any]:
+            return await self.get_dag_run(environment_name, dag_id, dag_run_id)
+
+        def state(r: Dict[str, Any]) -> str:
+            return str((r.get("RestApiResponse") or {}).get("state"))
+
+        polled = await _poll(
+            fetch,
+            lambda r: state(r) in DAG_RUN_TERMINAL_STATES,
+            lambda r: f"{dag_id} {dag_run_id}: {state(r)}",
+            timeout_seconds,
+            poll_interval_seconds,
+            progress,
+        )
+        if "error" in polled:
+            return polled
+        run = polled.pop("latest").get("RestApiResponse") or {}
+        return {
+            "dag_id": dag_id,
+            "dag_run_id": dag_run_id,
+            "state": run.get("state"),
+            **polled,
+            "dag_run": run,
+        }
+
     async def list_dag_runs(
         self,
         environment_name: str,
@@ -620,6 +785,7 @@ class MWAATools:
         task_id: str,
         task_try_number: Optional[int] = None,
         full: bool = False,
+        map_index: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Get task logs via Airflow API.
 
@@ -633,7 +799,9 @@ class MWAATools:
         endpoint = (
             f"/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/logs/{task_try_number}"
         )
-        raw = self._invoke_airflow_api(environment_name, "GET", endpoint)
+        mapped = map_index is not None and map_index >= 0
+        extra = {"params": {"map_index": map_index}} if mapped else {}
+        raw = self._invoke_airflow_api(environment_name, "GET", endpoint, **extra)
         if "error" in raw:
             return raw
 
@@ -648,11 +816,12 @@ class MWAATools:
                 "dag_run_id": dag_run_id,
                 "task_id": task_id,
                 "task_try_number": task_try_number,
+                **({"map_index": map_index} if mapped else {}),
                 **meta,
             },
             "log_text": body,
             "resource_uri": encode_log_resource_uri(
-                environment_name, dag_id, dag_run_id, task_id, task_try_number
+                environment_name, dag_id, dag_run_id, task_id, task_try_number, map_index
             ),
         }
 
@@ -916,6 +1085,7 @@ class MWAATools:
         task_id: str,
         task_try_number: Optional[int] = None,
         context_lines: int = 4,
+        map_index: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Fetch a task's log and return the lines that explain the failure.
 
@@ -936,7 +1106,13 @@ class MWAATools:
             }
         """
         log_resp = await self.get_task_logs(
-            environment_name, dag_id, dag_run_id, task_id, task_try_number, full=True
+            environment_name,
+            dag_id,
+            dag_run_id,
+            task_id,
+            task_try_number,
+            full=True,
+            map_index=map_index,
         )
         if "error" in log_resp:
             return log_resp
@@ -953,7 +1129,7 @@ class MWAATools:
             },
             **summary.to_dict(),
             "resource_uri": encode_log_resource_uri(
-                environment_name, dag_id, dag_run_id, task_id, task_try_number
+                environment_name, dag_id, dag_run_id, task_id, task_try_number, map_index
             ),
         }
 
@@ -1086,6 +1262,434 @@ class MWAATools:
             },
             item_key="task_instances",
         )
+
+    async def _fetch_all(
+        self,
+        environment_name: str,
+        path: str,
+        key: str,
+        params: Optional[Dict[str, Any]] = None,
+        max_items: int = 5000,
+        progress: Optional[Progress] = None,
+    ) -> Dict[str, Any]:
+        """Page through an Airflow list endpoint with limit/offset, up to ``max_items``."""
+        items: List[Dict[str, Any]] = []
+        total: Optional[int] = None
+        while len(items) < max_items:
+            limit = min(API_PAGE_LIMIT, max_items - len(items))
+            page_params = {**(params or {}), "limit": limit, "offset": len(items)}
+            raw = self._invoke_airflow_api(environment_name, "GET", path, params=page_params)
+            if "error" in raw:
+                return raw
+            body = raw.get("RestApiResponse") or {}
+            page = body.get(key) or []
+            total = body.get("total_entries", total)
+            items.extend(page)
+            wanted = max_items if total is None else min(total, max_items)
+            await _report(progress, len(items), wanted, f"Fetched {len(items)} {key}")
+            if not page or len(items) >= (total if total is not None else max_items):
+                break
+            if total is None and len(page) < limit:
+                break
+        truncated = total is not None and len(items) < total
+        return {key: items, "total_entries": total, "truncated": truncated}
+
+    async def _run_task_instances(
+        self, environment_name: str, dag_id: str, dag_run_id: str
+    ) -> Dict[str, Any]:
+        return await self._fetch_all(
+            environment_name,
+            f"/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+            "task_instances",
+        )
+
+    async def _failure_finding(
+        self,
+        environment_name: str,
+        dag_id: str,
+        dag_run_id: str,
+        ti: Dict[str, Any],
+        context_lines: int,
+    ) -> Dict[str, Any]:
+        task_id = str(ti.get("task_id"))
+        try_number = int(ti.get("try_number") or 1)
+        map_index = ti.get("map_index")
+        summary = await self.summarize_task_failure(
+            environment_name, dag_id, dag_run_id, task_id, try_number, context_lines, map_index
+        )
+        if try_number > 1 and ("error" in summary or not summary.get("headline")):
+            # Some Airflow 2 releases report the next try's number for a finished task.
+            earlier = await self.summarize_task_failure(
+                environment_name,
+                dag_id,
+                dag_run_id,
+                task_id,
+                try_number - 1,
+                context_lines,
+                map_index,
+            )
+            if "error" not in earlier and earlier.get("headline"):
+                try_number, summary = try_number - 1, earlier
+        finding: Dict[str, Any] = {
+            "task_id": task_id,
+            "map_index": ti.get("map_index"),
+            "try_number": try_number,
+            "operator": ti.get("operator"),
+            "start_date": ti.get("start_date"),
+            "end_date": ti.get("end_date"),
+            "duration": ti.get("duration"),
+            "log_resource_uri": encode_log_resource_uri(
+                environment_name, dag_id, dag_run_id, task_id, try_number, map_index
+            ),
+        }
+        if "error" in summary:
+            finding["log_error"] = str(summary["error"] or "the log could not be read")
+            return finding
+        lines: List[str] = []
+        for key in ("python_exceptions", "airflow_task_failures", "non_zero_exits"):
+            for hit in summary.get(key) or []:
+                if hit["line"] not in lines:
+                    lines.append(hit["line"])
+        finding["headline"] = summary.get("headline")
+        finding["error_lines"] = lines[:5]
+        return finding
+
+    async def diagnose_dag_run(
+        self,
+        environment_name: str,
+        dag_id: str,
+        dag_run_id: str,
+        max_tasks: int = 5,
+        context_lines: int = 4,
+        progress: Optional[Progress] = None,
+    ) -> Dict[str, Any]:
+        """Run → failed tasks → their logs → the failure lines, plus suggested next steps."""
+        run_resp = await self.get_dag_run(environment_name, dag_id, dag_run_id)
+        if "error" in run_resp:
+            return run_resp
+        run = run_resp.get("RestApiResponse") or {}
+        fetched = await self._run_task_instances(environment_name, dag_id, dag_run_id)
+        if "error" in fetched:
+            return fetched
+        tis = fetched["task_instances"]
+
+        failed = [ti for ti in tis if ti.get("state") == "failed"]
+        to_read = failed[: max(0, max_tasks)]
+        findings = []
+        for done, ti in enumerate(to_read):
+            await _report(progress, done, len(to_read), f"Reading the log of {ti.get('task_id')}")
+            findings.append(
+                await self._failure_finding(environment_name, dag_id, dag_run_id, ti, context_lines)
+            )
+        unread = [str(ti.get("task_id")) for ti in failed[len(to_read) :]]
+        state = run.get("state")
+
+        steps: List[str] = []
+        if state in ("queued", "running"):
+            steps.append(f"The run is still {state}: wait_for_dag_run, then diagnose it again.")
+        if state == "failed" and not failed:
+            steps.append(
+                "The run failed without a failed task: check whether it hit its "
+                "dagrun_timeout or was marked failed by hand."
+            )
+        if findings:
+            steps.append("Read a full log through its resource link if the excerpt is not enough.")
+        silent = [f["task_id"] for f in findings if not f.get("headline") and "log_error" not in f]
+        if silent:
+            steps.append(f"No error line was recognised in the log of {', '.join(silent)}.")
+        unreadable = [f["task_id"] for f in findings if "log_error" in f]
+        if unreadable:
+            steps.append(
+                f"The log of {', '.join(unreadable)} could not be read; get_task_logs can "
+                "try another try number."
+            )
+        if unread:
+            steps.append(f"{len(unread)} more failed task(s) were not read; raise max_tasks.")
+        if fetched["truncated"]:
+            steps.append(
+                f"Only {len(tis)} of {fetched['total_entries']} task instances were read; "
+                "the counts above are incomplete."
+            )
+        if failed:
+            steps.append("dag_changes shows whether the DAG changed since an earlier run.")
+            steps.append(
+                "Once the cause is fixed or known to be transient, rerun_failed_tasks (dry run "
+                "first) clears the failed tasks so they run again."
+            )
+
+        return {
+            "dag_id": dag_id,
+            "dag_run_id": dag_run_id,
+            "state": state,
+            "start_date": run.get("start_date"),
+            "end_date": run.get("end_date"),
+            "task_state_counts": dict(Counter(str(ti.get("state")) for ti in tis)),
+            "failed_tasks": findings,
+            "unread_failed_task_ids": unread,
+            "upstream_failed_task_ids": sorted(
+                {str(ti.get("task_id")) for ti in tis if ti.get("state") == "upstream_failed"}
+            ),
+            "next_steps": steps,
+        }
+
+    async def failed_task_ids(
+        self, environment_name: str, dag_id: str, dag_run_id: str
+    ) -> Dict[str, Any]:
+        """Task IDs of a run's task instances in the ``failed`` state."""
+        fetched = await self._run_task_instances(environment_name, dag_id, dag_run_id)
+        if "error" in fetched:
+            return fetched
+        if fetched["truncated"]:
+            return {
+                "error": f"The run has {fetched['total_entries']} task instances, more than "
+                f"{len(fetched['task_instances'])} can be read; clear its failed tasks by task_id."
+            }
+        failed = {
+            str(ti.get("task_id"))
+            for ti in fetched["task_instances"]
+            if ti.get("state") == "failed"
+        }
+        return {"task_ids": sorted(failed)}
+
+    async def find_slow_runs(
+        self,
+        environment_name: str,
+        dag_id: str,
+        recent_runs: int = 5,
+        baseline_runs: int = 20,
+        threshold: float = 1.5,
+        compare_tasks: bool = True,
+        progress: Optional[Progress] = None,
+    ) -> Dict[str, Any]:
+        """Compare recent successful run durations with the median of the runs before them."""
+        recent_runs = max(1, min(int(recent_runs), 50))
+        baseline_runs = max(1, min(int(baseline_runs), 200))
+        fetched = await self._fetch_all(
+            environment_name,
+            f"/dags/{dag_id}/dagRuns",
+            "dag_runs",
+            params={"state": ["success"], "order_by": "-start_date"},
+            max_items=recent_runs + baseline_runs,
+        )
+        if "error" in fetched:
+            return fetched
+        timed = [(r, _duration(r)) for r in fetched["dag_runs"]]
+        timed = [(r, d) for r, d in timed if d is not None]
+        recent, baseline = timed[:recent_runs], timed[recent_runs:]
+        result: Dict[str, Any] = {
+            "dag_id": dag_id,
+            "threshold": threshold,
+            "baseline_run_count": len(baseline),
+            "baseline_median_seconds": None,
+            "recent": [],
+            "regressions": [],
+        }
+        if not baseline:
+            result["note"] = "Not enough earlier successful runs to form a baseline."
+            return result
+        median = statistics.median(d for _, d in baseline)
+        result["baseline_median_seconds"] = round(median, 1)
+        for run, duration in recent:
+            ratio = round(duration / median, 2) if median else None
+            result["recent"].append(
+                {
+                    "dag_run_id": run.get("dag_run_id"),
+                    "start_date": run.get("start_date"),
+                    "duration_seconds": round(duration, 1),
+                    "ratio_to_baseline": ratio,
+                    "regressed": ratio is not None and ratio >= threshold,
+                }
+            )
+        regressed = [r for r in result["recent"] if r["regressed"]]
+        result["regressions"] = regressed
+        if not (regressed and compare_tasks):
+            return result
+
+        task_baseline = baseline[:TASK_BASELINE_RUNS]
+        steps = len(task_baseline) + len(regressed)
+        by_task: Dict[str, List[float]] = {}
+        for done, (run, _) in enumerate(task_baseline):
+            await _report(progress, done, steps, "Reading baseline task durations")
+            tis = await self._run_task_instances(environment_name, dag_id, run["dag_run_id"])
+            if "error" in tis:
+                return tis
+            for ti in tis["task_instances"]:
+                if isinstance(ti.get("duration"), (int, float)):
+                    by_task.setdefault(str(ti["task_id"]), []).append(float(ti["duration"]))
+        task_medians = {t: statistics.median(ds) for t, ds in by_task.items()}
+        for done, entry in enumerate(regressed, start=len(task_baseline)):
+            await _report(progress, done, steps, f"Reading {entry['dag_run_id']}")
+            tis = await self._run_task_instances(environment_name, dag_id, entry["dag_run_id"])
+            if "error" in tis:
+                return tis
+            slower = []
+            for ti in tis["task_instances"]:
+                base = task_medians.get(str(ti.get("task_id")))
+                if base is not None and isinstance(ti.get("duration"), (int, float)):
+                    slower.append(
+                        {
+                            "task_id": ti["task_id"],
+                            "duration_seconds": round(float(ti["duration"]), 1),
+                            "baseline_median_seconds": round(base, 1),
+                            "added_seconds": round(float(ti["duration"]) - base, 1),
+                        }
+                    )
+            slower.sort(key=lambda s: s["added_seconds"], reverse=True)
+            entry["slowest_tasks"] = [s for s in slower if s["added_seconds"] > 0][:5]
+        return result
+
+    async def dag_changes(
+        self,
+        environment_name: str,
+        dag_id: str,
+        from_version: Optional[int] = None,
+        to_version: Optional[int] = None,
+        from_run_id: Optional[str] = None,
+        to_run_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """What changed in a DAG between two versions (Airflow 3) or two runs (any Airflow)."""
+        if bool(from_run_id) != bool(to_run_id):
+            return {"error": "Pass both from_run_id and to_run_id, or neither."}
+        notes: List[str] = []
+        result: Dict[str, Any] = {
+            "dag_id": dag_id,
+            "versions_supported": False,
+            "before": {},
+            "after": {},
+            "source_diff": None,
+            "task_changes": None,
+            "notes": notes,
+        }
+        runs: Dict[str, Dict[str, Any]] = {}
+        for side, run_id in (("before", from_run_id), ("after", to_run_id)):
+            if run_id:
+                resp = await self.get_dag_run(environment_name, dag_id, run_id)
+                if "error" in resp:
+                    return resp
+                runs[side] = resp.get("RestApiResponse") or {}
+
+        listed = self._invoke_airflow_api(
+            environment_name,
+            "GET",
+            f"/dags/{dag_id}/dagVersions",
+            params={"order_by": "-version_number", "limit": 2},
+        )
+        if "error" in listed and listed.get("rest_api_status_code") != 404:
+            return listed
+        if "error" in listed:
+            notes.append(
+                "No DAG versions were found: this Airflow has no versions API (added in "
+                "Airflow 3.0) or does not know the DAG, so earlier source is not available; "
+                "comparing the tasks of two runs instead."
+            )
+            if from_version is not None or to_version is not None:
+                notes.append("from_version and to_version were ignored.")
+        else:
+            result["versions_supported"] = True
+            versions = (listed.get("RestApiResponse") or {}).get("dag_versions") or []
+            latest = [v.get("version_number") for v in versions]
+            if runs:
+                from_version = from_version or _run_version(runs["before"])
+                to_version = to_version or _run_version(runs["after"])
+            if to_version is None and from_version is None:
+                to_version = latest[0] if latest else None
+                from_version = latest[1] if len(latest) > 1 else None
+            elif from_version is None:
+                # Version numbers count up from 1 for each DAG.
+                from_version = to_version - 1 if to_version and to_version > 1 else None
+            elif to_version is None:
+                to_version = latest[0] if latest else None
+            if from_version is None or to_version is None:
+                notes.append("The DAG has only one version, so there is no earlier source.")
+            elif from_version == to_version:
+                notes.append(f"Both sides are version {to_version}: the source did not change.")
+            else:
+                diff = await self._source_diff(environment_name, dag_id, from_version, to_version)
+                if "error" in diff:
+                    return diff
+                result["source_diff"] = diff
+            for side, number in (("before", from_version), ("after", to_version)):
+                if number is not None:
+                    meta = self._invoke_airflow_api(
+                        environment_name, "GET", f"/dags/{dag_id}/dagVersions/{number}"
+                    )
+                    if "error" in meta:
+                        notes.append(f"Version {number} could not be read: {meta['error']}")
+                    result[side]["version"] = meta.get("RestApiResponse") or {
+                        "version_number": number
+                    }
+                    result[side]["source_resource_uri"] = build_resource_uri(
+                        f"dag_source/{quote(environment_name, safe='')}/{quote(dag_id, safe='')}",
+                        {"version_number": number},
+                    )
+
+        if not runs and not result["versions_supported"]:
+            recent = self._invoke_airflow_api(
+                environment_name,
+                "GET",
+                f"/dags/{dag_id}/dagRuns",
+                params={"order_by": "-start_date", "limit": 2},
+            )
+            if "error" in recent:
+                return recent
+            latest_runs = (recent.get("RestApiResponse") or {}).get("dag_runs") or []
+            if len(latest_runs) < 2:
+                notes.append("The DAG has fewer than two runs to compare.")
+            else:
+                runs = {"after": latest_runs[0], "before": latest_runs[1]}
+        if runs:
+            sides = {}
+            for side, run in runs.items():
+                result[side]["dag_run_id"] = run.get("dag_run_id")
+                tis = await self._run_task_instances(
+                    environment_name, dag_id, str(run.get("dag_run_id"))
+                )
+                if "error" in tis:
+                    return tis
+                sides[side] = {
+                    str(ti.get("task_id")): ti.get("operator") for ti in tis["task_instances"]
+                }
+            before, after = sides["before"], sides["after"]
+            result["task_changes"] = {
+                "added": sorted(set(after) - set(before)),
+                "removed": sorted(set(before) - set(after)),
+                "operator_changed": [
+                    {"task_id": t, "from": before[t], "to": after[t]}
+                    for t in sorted(set(before) & set(after))
+                    if before[t] != after[t]
+                ],
+            }
+        return result
+
+    async def _source_diff(
+        self, environment_name: str, dag_id: str, from_version: int, to_version: int
+    ) -> Dict[str, Any]:
+        sources = []
+        for number in (from_version, to_version):
+            resp = await self.get_dag_source(environment_name, dag_id, version_number=number)
+            if "error" in resp:
+                return resp
+            sources.append(str((resp.get("RestApiResponse") or {}).get("content") or ""))
+        diff = list(
+            difflib.unified_diff(
+                sources[0].splitlines(),
+                sources[1].splitlines(),
+                f"version {from_version}",
+                f"version {to_version}",
+                lineterm="",
+            )
+        )
+        changed = [
+            line for line in diff if line[:1] in "+-" and not line.startswith(("+++", "---"))
+        ]
+        return {
+            "from_version": from_version,
+            "to_version": to_version,
+            "added_lines": sum(1 for line in changed if line.startswith("+")),
+            "removed_lines": sum(1 for line in changed if line.startswith("-")),
+            "diff": "\n".join(diff[:DIFF_INLINE_LINES]),
+            "truncated": len(diff) > DIFF_INLINE_LINES,
+        }
 
     async def list_connections(
         self,

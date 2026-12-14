@@ -146,6 +146,7 @@ def encode_log_resource_uri(
     dag_run_id: str,
     task_id: str,
     task_try_number: Optional[int] = None,
+    map_index: Optional[int] = None,
 ) -> str:
     """Resource URI for the full text of one task instance's log."""
     # Path-encode each segment so dag_run_id (with colons/+/slashes) survives.
@@ -159,6 +160,8 @@ def encode_log_resource_uri(
     params: Dict[str, Any] = {}
     if task_try_number is not None:
         params["try_number"] = task_try_number
+    if map_index is not None and map_index >= 0:
+        params["map_index"] = map_index
     return build_resource_uri("/".join(parts), params)
 
 

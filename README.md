@@ -48,6 +48,49 @@ alongside the general server when you work on Airflow pipelines on MWAA.
 - **Best Practices** - Get MWAA and Airflow best practices
 - **DAG Design** - Expert guidance on workflow design patterns
 
+### For agents
+
+- **Tool annotations** - Every tool carries a title and `readOnlyHint`, `destructiveHint`,
+  `idempotentHint` and `openWorldHint`, so clients can tell reads from writes and decide
+  what needs approval.
+- **Structured output** - Tools declare an `outputSchema` and return `structuredContent`,
+  with the same JSON in a text block for clients that read text only. Field names are the
+  ones the tools returned before. A failed MWAA or Airflow call comes back as a tool error
+  (`isError: true`) whose text is the error payload, including Airflow's status code and body.
+- **Confirmation before destructive actions** - `delete_environment`, `update_environment`, `rerun_failed_tasks` and
+  `clear_task_instances` (when not a dry run) ask the user to confirm through MCP elicitation,
+  naming the environment, DAG run and, for a clear, the task instances it would reset. A
+  declined or cancelled prompt changes nothing. A client without elicitation must pass
+  `confirm: true`, which the agent should only do once the user has agreed; a client that
+  can prompt is always prompted, whatever `confirm` says.
+- **Progress and bounded waits** - `wait_for_dag_run` and `wait_for_environment` poll until a
+  run succeeds or fails, or an environment leaves CREATING/UPDATING/DELETING, sending a
+  progress notification after each poll. Each takes `timeout_seconds` (capped at 3600) and
+  returns `timed_out: true` with the last state seen if it runs out. With FastMCP's task
+  support installed (`pip install "fastmcp[tasks]"`), both can also run as background tasks
+  (SEP-1686) for clients that ask. `list_environments` reports progress per environment.
+- **Whole-job tools** - `diagnose_dag_run` goes from a run to its failed tasks, the error
+  lines in their logs and suggested next steps, with a resource link to each full log.
+  `rerun_failed_tasks` clears only a run's failed tasks and what they blocked (a dry run by
+  default; applying it asks for confirmation). `find_slow_runs` compares recent successful
+  run durations with the median of earlier runs and names the tasks that added the time.
+  `dag_changes` diffs the source of two DAG versions on Airflow 3, or compares the tasks of
+  two runs on Airflow 2, which keeps no versions.
+- **Resource links** - Results that point to a fuller payload (a full log, the next page of
+  a list, a DAG version's source) carry a `resource_link` content block for each one.
+- **Stateless and traceable** - `tools/list` returns tools in the same order every time. No
+  state is kept between calls: follow-up URIs encode everything needed to fetch them, and
+  the HTTP transport runs stateless. A W3C `traceparent` / `tracestate` in a request's
+  `_meta` parents the server's OpenTelemetry span.
+
+### Read-only mode
+
+Read-only mode is on by default. The write tools are then not registered at all, so a client
+never sees them: `create_environment`, `update_environment`, `delete_environment`,
+`trigger_dag_run`, `clear_task_instances`, `rerun_failed_tasks`, and `create_cli_token` and `create_web_login_token`
+(a CLI or web token lets its holder run anything in Airflow). Set `MWAA_MCP_READONLY=false` to
+register them.
+
 ## Prerequisites
 
 - **AWS credentials** with the permissions listed under [Required AWS Permissions](#required-aws-permissions)
@@ -88,8 +131,7 @@ The server speaks MCP over stdio by default, so an MCP client normally starts it
 
 - `AWS_PROFILE` - AWS credential profile to use (default: uses AWS credential chain)
 - `AWS_REGION` - AWS region for MWAA operations (default: us-east-1)
-- `MWAA_MCP_READONLY` - `true` (default) blocks the tools that create, update or delete
-  environments, trigger DAG runs or clear task instances; set to `false` to allow them
+- `MWAA_MCP_READONLY` - Read-only mode, on by default. Set to `false` to register the write tools (see [Read-only mode](#read-only-mode))
 - `FASTMCP_LOG_LEVEL` - Logging level: ERROR, WARNING, INFO, DEBUG (default: ERROR)
 - `MWAA_MCP_TRANSPORT` - `stdio` (default) or `streamable-http`; `--transport` overrides it
 
@@ -105,7 +147,7 @@ each caller its own entry: every request logs one line with the matched name, me
 and status (never the token), and removing an entry revokes that caller alone. A bare token
 with no `name:` still works and is logged as `unnamed`; a bare token containing `:` is read
 as `name:token`, so name it. WebSocket connections are refused. It is always read-only: it refuses to start with `MWAA_MCP_READONLY=false`
-and hides the environment-changing, `trigger_dag_run`, `clear_task_instances` and token-minting tools.
+and hides every write tool listed under [Read-only mode](#read-only-mode).
 `MWAA_MCP_HOST` (default `127.0.0.1`) and `MWAA_MCP_PORT` (default `8000`) set the bind.
 The per-request access log uses the `mwaa_mcp_server.access` logger.
 

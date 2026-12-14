@@ -159,6 +159,15 @@ class TestReadonlyMode:
         with pytest.raises(PermissionError, match="not allowed in read-only mode"):
             await readonly_tools.clear_task_instances("env", "dag_id", "run1", ["t1"])
 
+    @pytest.mark.asyncio
+    async def test_token_minting_blocked(self, readonly_tools, mock_boto_client):
+        with pytest.raises(PermissionError, match="not allowed in read-only mode"):
+            await readonly_tools.create_cli_token("env")
+        with pytest.raises(PermissionError, match="not allowed in read-only mode"):
+            await readonly_tools.create_web_login_token("env")
+        mock_boto_client.create_cli_token.assert_not_called()
+        mock_boto_client.create_web_login_token.assert_not_called()
+
 
 class TestTokenCreation:
     """Test CLI and web login token creation."""
