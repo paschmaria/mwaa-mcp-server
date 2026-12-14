@@ -1,15 +1,16 @@
 """MWAA MCP Server - Model Context Protocol server for Amazon Managed Workflows for Apache Airflow."""
 
+import importlib.util
 import json
 import logging
 import os
-from typing import Any, Callable, Dict, List, Optional, Set, Type, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Set, Type, TypeVar, Union
 
 from fastmcp import Context, FastMCP
-from fastmcp.dependencies import CurrentContext
 from fastmcp.exceptions import ToolError
 from fastmcp.server.apps import AppConfig, ResourceCSP
 from fastmcp.server.elicitation import AcceptedElicitation
+from fastmcp.server.tasks import TaskConfig
 from mcp.types import ClientCapabilities, ElicitationCapability, ToolAnnotations
 from pydantic import BaseModel
 
@@ -18,9 +19,11 @@ from .models import (
     CliTokenResult,
     DagGraph,
     DagRunPage,
+    DagRunWait,
     EnvironmentArn,
     EnvironmentDetail,
     EnvironmentList,
+    EnvironmentWait,
     FailureSummary,
     Message,
     RecentFailures,
@@ -67,6 +70,12 @@ tools = MWAATools()
 # Write tools are not registered at all unless MWAA_MCP_READONLY=false.
 READ_ONLY = tools.readonly
 WRITE_TOOLS: Set[str] = set()
+
+# Long waits can run as SEP-1686 background tasks, which FastMCP backs with pydocket
+# (the fastmcp[tasks] extra). Without it they run in the request and report progress.
+_TASK: Union[bool, TaskConfig] = (
+    TaskConfig(mode="optional") if importlib.util.find_spec("docket") else False
+)
 
 
 def _tool(
@@ -175,6 +184,7 @@ async def _clear(
 # Environment Management Tools
 @_tool("list_environments", "List MWAA environments")
 async def list_environments(
+    ctx: Context,
     max_results: Optional[int] = None,
 ) -> EnvironmentList:
     """List all MWAA environments in the current AWS account and region.
@@ -186,7 +196,37 @@ async def list_environments(
         Dictionary containing list of environment names and metadata
     """
     max_results_int = int(max_results) if max_results is not None else None
-    return _ok(EnvironmentList, await tools.list_environments(max_results_int))
+    result = await tools.list_environments(max_results_int, progress=ctx.report_progress)
+    return _ok(EnvironmentList, result)
+
+
+@_tool("wait_for_environment", "Wait for MWAA environment", task=_TASK)
+async def wait_for_environment(
+    ctx: Context,
+    name: str,
+    timeout_seconds: int = 1800,
+    poll_interval_seconds: int = 30,
+) -> EnvironmentWait:
+    """Wait for an environment to finish creating, updating or deleting.
+
+    Polls until the status is no longer CREATING, UPDATING, DELETING, ROLLING_BACK,
+    CREATING_SNAPSHOT, PENDING or MAINTENANCE (an environment that no longer exists reads
+    as DELETED), sending a progress notification after each poll. Runs as a background
+    task when the client asks for one and the server has FastMCP's task support installed.
+
+    Args:
+        name: The name of the MWAA environment
+        timeout_seconds: Give up after this many seconds (capped at 3600); the result then
+            has ``timed_out`` true and the last status seen
+        poll_interval_seconds: Seconds between polls (at least 5)
+
+    Returns:
+        {name, status, finished, timed_out, elapsed_seconds, polls, environment}
+    """
+    result = await tools.wait_for_environment(
+        name, int(timeout_seconds), int(poll_interval_seconds), progress=ctx.report_progress
+    )
+    return _ok(EnvironmentWait, result)
 
 
 @_tool("get_environment", "Get MWAA environment")
@@ -286,6 +326,7 @@ async def create_environment(
     idempotent=False,
 )
 async def update_environment(
+    ctx: Context,
     name: str,
     dag_s3_path: Optional[str] = None,
     execution_role_arn: Optional[str] = None,
@@ -304,7 +345,6 @@ async def update_environment(
     plugins_s3_path: Optional[str] = None,
     startup_script_s3_path: Optional[str] = None,
     confirm: bool = False,
-    ctx: Context = CurrentContext(),
 ) -> EnvironmentArn:
     """Update an existing MWAA environment configuration.
 
@@ -369,9 +409,9 @@ async def update_environment(
 
 @_tool("delete_environment", "Delete MWAA environment", read_only=False, destructive=True)
 async def delete_environment(
+    ctx: Context,
     name: str,
     confirm: bool = False,
-    ctx: Context = CurrentContext(),
 ) -> Message:
     """Delete an MWAA environment. The user is asked to confirm first.
 
@@ -524,6 +564,7 @@ async def trigger_dag_run(
     idempotent=False,
 )
 async def clear_task_instances(
+    ctx: Context,
     environment_name: str,
     dag_id: str,
     dag_run_id: str,
@@ -536,7 +577,6 @@ async def clear_task_instances(
     reset_dag_runs: bool = True,
     dry_run: bool = True,
     confirm: bool = False,
-    ctx: Context = CurrentContext(),
 ) -> AirflowResponse:
     """Clear task instances in a DAG run so they re-run (the Airflow UI "Clear" action).
 
@@ -598,6 +638,42 @@ async def get_dag_run(
         Dictionary containing DAG run details including state and timing
     """
     return _ok(AirflowResponse, await tools.get_dag_run(environment_name, dag_id, dag_run_id))
+
+
+@_tool("wait_for_dag_run", "Wait for DAG run", task=_TASK)
+async def wait_for_dag_run(
+    ctx: Context,
+    environment_name: str,
+    dag_id: str,
+    dag_run_id: str,
+    timeout_seconds: int = 600,
+    poll_interval_seconds: int = 15,
+) -> DagRunWait:
+    """Wait for a DAG run to succeed or fail.
+
+    Polls the run, sending a progress notification after each poll. Runs as a background
+    task when the client asks for one and the server has FastMCP's task support installed.
+
+    Args:
+        environment_name: Name of the MWAA environment
+        dag_id: The DAG ID
+        dag_run_id: The DAG run ID (for example from trigger_dag_run)
+        timeout_seconds: Give up after this many seconds (capped at 3600); the result then
+            has ``timed_out`` true and the last state seen
+        poll_interval_seconds: Seconds between polls (at least 5)
+
+    Returns:
+        {dag_id, dag_run_id, state, finished, timed_out, elapsed_seconds, polls, dag_run}
+    """
+    result = await tools.wait_for_dag_run(
+        environment_name,
+        dag_id,
+        dag_run_id,
+        int(timeout_seconds),
+        int(poll_interval_seconds),
+        progress=ctx.report_progress,
+    )
+    return _ok(DagRunWait, result)
 
 
 @_tool("list_dag_runs", "List DAG runs")

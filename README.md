@@ -44,6 +44,12 @@ This MCP server provides comprehensive tools for managing MWAA environments and 
   declined or cancelled prompt changes nothing. A client without elicitation must pass
   `confirm: true`, which the agent should only do once the user has agreed; a client that
   can prompt is always prompted, whatever `confirm` says.
+- **Progress and bounded waits** - `wait_for_dag_run` and `wait_for_environment` poll until a
+  run succeeds or fails, or an environment leaves CREATING/UPDATING/DELETING, sending a
+  progress notification after each poll. Each takes `timeout_seconds` (capped at 3600) and
+  returns `timed_out: true` with the last state seen if it runs out. With FastMCP's task
+  support installed (`pip install "fastmcp[tasks]"`), both can also run as background tasks
+  (SEP-1686) for clients that ask. `list_environments` reports progress per environment.
 
 ### Read-only mode
 

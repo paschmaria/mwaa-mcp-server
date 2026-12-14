@@ -1,10 +1,12 @@
 """MWAA MCP Server Tools - Implementation of MWAA operations."""
 
+import asyncio
 import json
 import logging
 import os
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -22,6 +24,60 @@ logger = logging.getLogger(__name__)
 
 # Terminal task/run states considered "done failing" for diagnostic tools.
 FAILURE_STATES = {"failed", "upstream_failed"}
+
+DAG_RUN_TERMINAL_STATES = {"success", "failed"}
+ENVIRONMENT_TRANSITIONAL_STATUSES = {
+    "CREATING",
+    "UPDATING",
+    "DELETING",
+    "ROLLING_BACK",
+    "CREATING_SNAPSHOT",
+    "PENDING",
+    "MAINTENANCE",
+}
+MAX_WAIT_SECONDS = 3600
+MIN_POLL_SECONDS = 5
+
+# Called as progress(done, total, message); the server passes ctx.report_progress.
+Progress = Callable[[float, Optional[float], Optional[str]], Awaitable[None]]
+
+
+async def _report(progress: Optional[Progress], done: float, total: float, message: str) -> None:
+    if progress is not None:
+        await progress(done, total, message)
+
+
+async def _poll(
+    fetch: Callable[[], Awaitable[Dict[str, Any]]],
+    is_done: Callable[[Dict[str, Any]], bool],
+    describe: Callable[[Dict[str, Any]], str],
+    timeout_seconds: int,
+    poll_interval_seconds: int,
+    progress: Optional[Progress],
+) -> Dict[str, Any]:
+    """Call ``fetch`` until ``is_done`` or the timeout; report progress after every poll."""
+    timeout = max(1, min(int(timeout_seconds), MAX_WAIT_SECONDS))
+    interval = max(MIN_POLL_SECONDS, int(poll_interval_seconds))
+    started = time.monotonic()
+    polls = 0
+    while True:
+        latest = await fetch()
+        polls += 1
+        elapsed = time.monotonic() - started
+        if "error" in latest:
+            return latest
+        done = is_done(latest)
+        await _report(progress, min(elapsed, timeout), timeout, describe(latest))
+        if done or elapsed >= timeout:
+            return {
+                "latest": latest,
+                "finished": done,
+                "timed_out": not done,
+                "elapsed_seconds": round(elapsed, 1),
+                "polls": polls,
+                "timeout_seconds": timeout,
+            }
+        await asyncio.sleep(min(interval, max(0.0, timeout - elapsed)))
 
 
 def _derive_execution_date(ti: Dict[str, Any]) -> str:
@@ -251,7 +307,9 @@ class MWAATools:
             return {"error": str(e)}
 
     # Environment Management Methods
-    async def list_environments(self, max_results: Optional[int] = None) -> Dict[str, Any]:
+    async def list_environments(
+        self, max_results: Optional[int] = None, progress: Optional[Progress] = None
+    ) -> Dict[str, Any]:
         """List MWAA environments."""
         try:
             kwargs: Dict[str, Any] = {}
@@ -260,8 +318,10 @@ class MWAATools:
 
             response = self.mwaa_client.list_environments(**kwargs)
 
+            names = response.get("Environments", [])
             environments = []
-            for env_name in response.get("Environments", []):
+            for done, env_name in enumerate(names):
+                await _report(progress, done, len(names), f"Describing {env_name}")
                 try:
                     env_details = await self.get_environment(env_name)
                     environments.append(
@@ -307,6 +367,37 @@ class MWAATools:
         except (ClientError, BotoCoreError) as e:
             logger.error("Error getting environment %s: %s", name, e)
             return {"error": str(e)}
+
+    async def wait_for_environment(
+        self,
+        name: str,
+        timeout_seconds: int = 1800,
+        poll_interval_seconds: int = 30,
+        progress: Optional[Progress] = None,
+    ) -> Dict[str, Any]:
+        """Poll an environment until its status settles (or it is gone) or the timeout."""
+
+        async def fetch() -> Dict[str, Any]:
+            result = await self.get_environment(name)
+            if "ResourceNotFoundException" in str(result.get("error", "")):
+                return {"Environment": {"Name": name, "Status": "DELETED"}}
+            return result
+
+        def status(r: Dict[str, Any]) -> str:
+            return str(r["Environment"].get("Status"))
+
+        polled = await _poll(
+            fetch,
+            lambda r: status(r) not in ENVIRONMENT_TRANSITIONAL_STATUSES,
+            lambda r: f"{name}: {status(r)}",
+            timeout_seconds,
+            poll_interval_seconds,
+            progress,
+        )
+        if "error" in polled:
+            return polled
+        env = polled.pop("latest")["Environment"]
+        return {"name": name, "status": env.get("Status"), **polled, "environment": env}
 
     async def create_environment(self, **kwargs: Any) -> Dict[str, Any]:
         """Create a new MWAA environment."""
@@ -549,6 +640,42 @@ class MWAATools:
         return self._invoke_airflow_api(
             environment_name, "GET", f"/dags/{dag_id}/dagRuns/{dag_run_id}"
         )
+
+    async def wait_for_dag_run(
+        self,
+        environment_name: str,
+        dag_id: str,
+        dag_run_id: str,
+        timeout_seconds: int = 600,
+        poll_interval_seconds: int = 15,
+        progress: Optional[Progress] = None,
+    ) -> Dict[str, Any]:
+        """Poll a DAG run until it succeeds or fails, or the timeout."""
+
+        async def fetch() -> Dict[str, Any]:
+            return await self.get_dag_run(environment_name, dag_id, dag_run_id)
+
+        def state(r: Dict[str, Any]) -> str:
+            return str((r.get("RestApiResponse") or {}).get("state"))
+
+        polled = await _poll(
+            fetch,
+            lambda r: state(r) in DAG_RUN_TERMINAL_STATES,
+            lambda r: f"{dag_id} {dag_run_id}: {state(r)}",
+            timeout_seconds,
+            poll_interval_seconds,
+            progress,
+        )
+        if "error" in polled:
+            return polled
+        run = polled.pop("latest").get("RestApiResponse") or {}
+        return {
+            "dag_id": dag_id,
+            "dag_run_id": dag_run_id,
+            "state": run.get("state"),
+            **polled,
+            "dag_run": run,
+        }
 
     async def list_dag_runs(
         self,

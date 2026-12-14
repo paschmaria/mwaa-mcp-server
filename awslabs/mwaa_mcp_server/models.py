@@ -122,3 +122,24 @@ class FailureSummary(_Result):
     airflow_task_failures: List[LogHit]
     non_zero_exits: List[LogHit]
     resource_uri: str
+
+
+class _Wait(_Result):
+    finished: bool
+    timed_out: bool
+    elapsed_seconds: float
+    polls: int
+    timeout_seconds: int
+
+
+class DagRunWait(_Wait):
+    dag_id: str
+    dag_run_id: str
+    state: Optional[str] = None
+    dag_run: Dict[str, Any]
+
+
+class EnvironmentWait(_Wait):
+    name: str
+    status: Optional[str] = None
+    environment: Dict[str, Any]
