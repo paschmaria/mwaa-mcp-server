@@ -22,9 +22,7 @@ PYTHON_TRACEBACK_RE = re.compile(r"^Traceback \(most recent call last\):", re.MU
 PYTHON_EXCEPTION_RE = re.compile(
     r"^(\w+(?:Error|Exception|Warning|Interrupt)):\s*(.+)$", re.MULTILINE
 )
-AIRFLOW_TASK_FAILED_RE = re.compile(
-    r"^.*?Task (failed|exited) with .*$", re.MULTILINE
-)
+AIRFLOW_TASK_FAILED_RE = re.compile(r"^.*?Task (failed|exited) with .*$", re.MULTILINE)
 NON_ZERO_EXIT_RE = re.compile(
     r"^.*?(?:exit code|exited with code|return code)[:\s]+(\d+)\b.*$",
     re.MULTILINE | re.IGNORECASE,
@@ -75,9 +73,7 @@ class LogSummary:
         }
 
 
-def _make_hit(
-    category: str, line_no: int, lines: List[str], context: int = 4
-) -> LogHit:
+def _make_hit(category: str, line_no: int, lines: List[str], context: int = 4) -> LogHit:
     before_start = max(0, line_no - context)
     after_end = min(len(lines), line_no + context + 1)
     return LogHit(

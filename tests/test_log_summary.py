@@ -3,7 +3,6 @@
 from mwaa_mcp_server.log_summary import summarize_log
 from mwaa_mcp_server.pagination import extract_log_text
 
-
 PY_EXC_LOG = """
 2026-05-23 - INFO - starting
 Traceback (most recent call last):
@@ -126,8 +125,7 @@ def test_extract_log_text_strips_fallback_to_local_log_notice() -> None:
     raw = {
         "RestApiResponse": {
             "content": (
-                "*** Falling back to local log\n"
-                "[2026-05-27 12:00:01] INFO real content here\n"
+                "*** Falling back to local log\n[2026-05-27 12:00:01] INFO real content here\n"
             )
         }
     }

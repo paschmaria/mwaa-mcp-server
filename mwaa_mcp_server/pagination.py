@@ -8,7 +8,7 @@ parameter needed to re-fetch the slice is encoded in the URI itself.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 # Strips ANSI color/style escapes that dbt and other CLIs emit (`\x1b[31m` etc.).
@@ -129,10 +129,8 @@ def truncate_log_text(
     head = lines[:head_lines]
     tail = lines[-tail_lines:]
     body = (
-        "\n".join(head)
-        + f"\n\n... [truncated {total - head_lines - tail_lines} lines —"
-        f" fetch the resource URI for the full log] ...\n\n"
-        + "\n".join(tail)
+        "\n".join(head) + f"\n\n... [truncated {total - head_lines - tail_lines} lines —"
+        f" fetch the resource URI for the full log] ...\n\n" + "\n".join(tail)
     )
     return body, {
         "total_lines": total,
@@ -226,9 +224,7 @@ def extract_log_text(raw_response: Dict[str, Any]) -> str:
 
     content = body.get("content")
     if isinstance(content, list):
-        return _strip_cw_envelope(
-            "\n".join(_event_to_line(c) for c in content)
-        )
+        return _strip_cw_envelope("\n".join(_event_to_line(c) for c in content))
     if isinstance(content, str):
         return _strip_cw_envelope(_strip_ansi(content))
     # Unknown shape — return a best-effort string so the caller still sees

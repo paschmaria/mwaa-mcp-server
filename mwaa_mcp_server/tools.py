@@ -49,11 +49,9 @@ def _sanitize_mermaid_id(node_id: str) -> str:
     return "".join(c if c.isalnum() else "_" for c in node_id)
 
 
-def _build_mermaid(
-    dag_id: str, nodes: List[Dict[str, Any]], edges: List[Dict[str, str]]
-) -> str:
+def _build_mermaid(dag_id: str, nodes: List[Dict[str, Any]], edges: List[Dict[str, str]]) -> str:
     """Build a Mermaid `flowchart LR` string for a DAG's task graph."""
-    lines = [f"flowchart LR", f"  %% DAG: {dag_id}"]
+    lines = ["flowchart LR", f"  %% DAG: {dag_id}"]
     for n in nodes:
         nid = _sanitize_mermaid_id(n["id"])
         label = n["id"].replace('"', "'")
@@ -113,9 +111,7 @@ def _build_heatmap_text(
             return tid[: max_task_id_len - 1] + "…"
         return tid
 
-    failed_count = sum(
-        1 for c in cells if c.get("state") in ("failed", "upstream_failed")
-    )
+    failed_count = sum(1 for c in cells if c.get("state") in ("failed", "upstream_failed"))
 
     # Each date renders as DD (2 chars) joined by single spaces. Each glyph
     # renders right-justified in 2 chars so it sits under the second digit
@@ -124,10 +120,7 @@ def _build_heatmap_text(
     header = f"{'Task'.ljust(max_task_id_len)}  {date_hdr}"
 
     rows: List[str] = []
-    rows.append(
-        f"{len(task_ids)} tasks × {len(execution_dates)} runs"
-        f" · {failed_count} failure(s)"
-    )
+    rows.append(f"{len(task_ids)} tasks × {len(execution_dates)} runs · {failed_count} failure(s)")
     rows.append("")
     rows.append(header)
     rows.append("-" * len(header))
@@ -145,10 +138,7 @@ def _build_heatmap_text(
         rows.append(f"{truncate(tid).ljust(max_task_id_len)}  {glyph_str}")
 
     rows.append("")
-    rows.append(
-        "Legend: ✓ success  ✗ failed  ↑ upstream_failed  · skipped  "
-        "▶ running  ? other"
-    )
+    rows.append("Legend: ✓ success  ✗ failed  ↑ upstream_failed  · skipped  ▶ running  ? other")
     return "\n".join(rows)
 
 
@@ -195,11 +185,7 @@ class MWAATools:
                         v = int(v)
                     elif isinstance(v, str) and v.lower() in ("true", "false"):
                         v = v.lower() == "true"
-                    elif (
-                        isinstance(v, str)
-                        and v.startswith("[")
-                        and v.endswith("]")
-                    ):
+                    elif isinstance(v, str) and v.startswith("[") and v.endswith("]"):
                         try:
                             v = json.loads(v)
                         except json.JSONDecodeError:
@@ -238,7 +224,12 @@ class MWAATools:
             rest_body = e.response.get("RestApiResponse")
             logger.error(
                 "Error invoking Airflow API %s %s: code=%s msg=%s status=%s body=%s",
-                method, path, err_code, err_msg, rest_status, rest_body,
+                method,
+                path,
+                err_code,
+                err_msg,
+                rest_status,
+                rest_body,
             )
             return {
                 "error": err_msg or str(e),
@@ -640,8 +631,7 @@ class MWAATools:
             task_try_number = 1
 
         endpoint = (
-            f"/dags/{dag_id}/dagRuns/{dag_run_id}"
-            f"/taskInstances/{task_id}/logs/{task_try_number}"
+            f"/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/logs/{task_try_number}"
         )
         raw = self._invoke_airflow_api(environment_name, "GET", endpoint)
         if "error" in raw:
@@ -707,9 +697,7 @@ class MWAATools:
             "start_date_gte": cutoff,
         }
         endpoint = f"/dags/{dag_id}/dagRuns/~/taskInstances"
-        raw = self._invoke_airflow_api(
-            environment_name, "GET", endpoint, params=params
-        )
+        raw = self._invoke_airflow_api(environment_name, "GET", endpoint, params=params)
         if "error" in raw:
             return raw
 
@@ -727,10 +715,7 @@ class MWAATools:
         # helper falls back to logical_date / run_after / parsing the
         # dag_run_id prefix.
         cutoff_date = cutoff[:10]  # "YYYY-MM-DD"
-        instances = [
-            ti for ti in instances
-            if _derive_execution_date(ti) >= cutoff_date
-        ]
+        instances = [ti for ti in instances if _derive_execution_date(ti) >= cutoff_date]
 
         # Collapse to most-recent-try per (task_id, execution_date).
         best: Dict[tuple, Dict[str, Any]] = {}
@@ -797,9 +782,7 @@ class MWAATools:
         ``ui://mwaa/dag-graph`` MCP App, so hosts that support it render an
         interactive view automatically.
         """
-        raw = self._invoke_airflow_api(
-            environment_name, "GET", f"/dags/{dag_id}/tasks"
-        )
+        raw = self._invoke_airflow_api(environment_name, "GET", f"/dags/{dag_id}/tasks")
         if "error" in raw:
             return raw
 
@@ -815,8 +798,7 @@ class MWAATools:
             nodes.append(
                 {
                     "id": tid,
-                    "operator": t.get("class_ref", {}).get("class_name")
-                    or t.get("operator_name"),
+                    "operator": t.get("class_ref", {}).get("class_name") or t.get("operator_name"),
                     "trigger_rule": t.get("trigger_rule"),
                     "retries": t.get("retries"),
                     "pool": t.get("pool"),
@@ -998,11 +980,11 @@ class MWAATools:
         page_size: int = DEFAULT_PAGE_SIZE,
     ) -> Dict[str, Any]:
         """List task instances across DAGs with flexible filtering via Airflow API.
-        
+
         Uses the batch task instances endpoint which supports wildcards:
         - dag_id='~' means all DAGs
         - dag_run_id='~' means all DAG runs
-        
+
         This enables time-range queries to find all tasks running in a specific window.
 
         Defaults to ``order_by="-start_date"`` (newest first). Airflow's
@@ -1013,12 +995,12 @@ class MWAATools:
         # Use wildcards if not specified
         dag_path = dag_id if dag_id else "~"
         run_path = dag_run_id if dag_run_id else "~"
-        
+
         params: Dict[str, Any] = {
             "limit": limit,
             "offset": offset,
         }
-        
+
         # Time-based filters
         if start_date_gte:
             params["start_date_gte"] = start_date_gte
@@ -1032,7 +1014,7 @@ class MWAATools:
             params["execution_date_gte"] = execution_date_gte
         if execution_date_lte:
             params["execution_date_lte"] = execution_date_lte
-            
+
         # State and resource filters
         if state:
             params["state"] = state
@@ -1040,7 +1022,7 @@ class MWAATools:
             params["pool"] = pool
         if queue:
             params["queue"] = queue
-            
+
         # Duration filters
         if duration_gte is not None:
             params["duration_gte"] = duration_gte
@@ -1051,7 +1033,7 @@ class MWAATools:
         # pages of oldest rows to find the recent ones.
         if order_by:
             params["order_by"] = order_by
-        
+
         endpoint = f"/dags/{dag_path}/dagRuns/{run_path}/taskInstances"
         raw = self._invoke_airflow_api(environment_name, "GET", endpoint, params=params)
         if "error" in raw:
@@ -1113,9 +1095,7 @@ class MWAATools:
     ) -> Dict[str, Any]:
         """List connections via Airflow API."""
         params: Dict[str, Any] = {"limit": limit, "offset": offset}
-        return self._invoke_airflow_api(
-            environment_name, "GET", "/connections", params=params
-        )
+        return self._invoke_airflow_api(environment_name, "GET", "/connections", params=params)
 
     async def list_variables(
         self,
@@ -1125,9 +1105,7 @@ class MWAATools:
     ) -> Dict[str, Any]:
         """List variables via Airflow API."""
         params: Dict[str, Any] = {"limit": limit, "offset": offset}
-        return self._invoke_airflow_api(
-            environment_name, "GET", "/variables", params=params
-        )
+        return self._invoke_airflow_api(environment_name, "GET", "/variables", params=params)
 
     async def get_import_errors(
         self,
@@ -1137,6 +1115,4 @@ class MWAATools:
     ) -> Dict[str, Any]:
         """Get import errors via Airflow API."""
         params: Dict[str, Any] = {"limit": limit, "offset": offset}
-        return self._invoke_airflow_api(
-            environment_name, "GET", "/importErrors", params=params
-        )
+        return self._invoke_airflow_api(environment_name, "GET", "/importErrors", params=params)

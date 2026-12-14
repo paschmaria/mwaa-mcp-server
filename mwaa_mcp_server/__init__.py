@@ -1,4 +1,4 @@
-"""MWAA MCP Server - Model Context Protocol server for Amazon Managed Workflows for Apache Airflow."""
+"""MCP server for Amazon Managed Workflows for Apache Airflow (MWAA)."""
 
 from .server import mcp
 from .tools import MWAATools
