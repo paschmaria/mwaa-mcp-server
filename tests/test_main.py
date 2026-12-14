@@ -100,10 +100,11 @@ def test_mcp_lists_only_read_tools_with_a_valid_token(client):
 
 
 def test_load_tokens_names_each_token():
-    assert load_tokens(" legacy , agent:abc , job.sweep : def ,") == [
+    assert load_tokens(" legacy , agent:abc , job.sweep : def , old ,") == [
         ("unnamed", "legacy"),
         ("agent", "abc"),
         ("job.sweep", "def"),
+        ("unnamed", "old"),
     ]
 
 
@@ -114,7 +115,7 @@ def test_load_tokens_names_each_token():
         ("agent:", "name:token"),
         (":abc", "name:token"),
         ("agent:abc,agent:def", "names must be unique"),
-        ("legacy,other", "names must be unique"),
+        ("-:abc", "name:token"),
         ("one:abc,two:abc", "tokens must be unique"),
     ],
 )
@@ -135,3 +136,19 @@ def test_access_log_names_the_caller_and_never_the_token(client, caplog):
         "caller=- method=POST path=/mcp status=401",
     ]
     assert not any(secret in caplog.text for secret in (TOKEN, "other-token", "wrong"))
+
+
+def test_access_log_escapes_the_path(client, caplog):
+    caplog.set_level("INFO", logger="awslabs.mwaa_mcp_server.access")
+    client.get("/x%0acaller=agent%20status=200")
+    lines = [r.getMessage() for r in caplog.records if r.name.endswith(".access")]
+    assert lines == ["caller=- method=GET path=/x\\ncaller=agent status=200 status=401"]
+
+
+def test_websocket_is_closed_without_auth(client):
+    from starlette.websockets import WebSocketDisconnect
+
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/mcp", headers={"Authorization": f"Bearer {TOKEN}"}):
+            pass
+    assert closed.value.code == 1008

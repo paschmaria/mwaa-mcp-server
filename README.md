@@ -53,10 +53,12 @@ This MCP server provides comprehensive tools for managing MWAA environments and 
 and an unauthenticated `/health`. Every other request needs `Authorization: Bearer <token>`
 for a token in `MWAA_MCP_AUTH_TOKENS`, a comma-separated list of `name:token` entries
 (for example `ci:<token>,nightly-report:<token>`); the server refuses to start without one.
-Names are letters, digits, `.`, `_` or `-`, and names and tokens must each be unique. Give
+Names are letters, digits, `.`, `_` or `-`, start with a letter or digit, and must be unique,
+as must tokens. Give
 each caller its own entry: every request logs one line with the matched name, method, path
 and status (never the token), and removing an entry revokes that caller alone. A bare token
-with no `name:` still works and is logged as `unnamed`. It is always read-only: it refuses to start with `MWAA_MCP_READONLY=false`
+with no `name:` still works and is logged as `unnamed`; a bare token containing `:` is read
+as `name:token`, so name it. WebSocket connections are refused. It is always read-only: it refuses to start with `MWAA_MCP_READONLY=false`
 and hides the environment-changing, `trigger_dag_run`, `clear_task_instances` and token-minting tools.
 `MWAA_MCP_HOST` (default `127.0.0.1`) and `MWAA_MCP_PORT` (default `8000`) set the bind.
 

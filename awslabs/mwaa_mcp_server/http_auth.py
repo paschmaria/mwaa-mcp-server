@@ -11,7 +11,7 @@ Receive = Callable[[], Awaitable[dict]]
 Send = Callable[[dict], Awaitable[None]]
 
 UNNAMED = "unnamed"
-_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 access_log = logging.getLogger("awslabs.mwaa_mcp_server.access")
 access_log.setLevel(logging.INFO)
@@ -21,7 +21,7 @@ def load_tokens(raw: str) -> list[tuple[str, str]]:
     """Parse comma-separated ``name:token`` entries into (name, token) pairs.
 
     A bare token, with no ``name:``, is accepted under the name ``unnamed`` so a token list
-    from before names existed keeps working.
+    from before names existed keeps working; several bare tokens may share that name.
     """
     pairs = []
     for entry in (e.strip() for e in raw.split(",")):
@@ -34,15 +34,20 @@ def load_tokens(raw: str) -> list[tuple[str, str]]:
         if not _NAME.fullmatch(name) or not token:
             raise SystemExit(
                 "MWAA_MCP_AUTH_TOKENS entries must be name:token, with a name of letters, "
-                "digits, '.', '_' or '-'"
+                "digits, '.', '_' or '-' that starts with a letter or digit"
             )
         pairs.append((name, token))
-    names = [name for name, _ in pairs]
+    names = [name for name, _ in pairs if name != UNNAMED]
     if len(set(names)) != len(names):
         raise SystemExit("MWAA_MCP_AUTH_TOKENS names must be unique")
     if len({token for _, token in pairs}) != len(pairs):
         raise SystemExit("MWAA_MCP_AUTH_TOKENS tokens must be unique")
     return pairs
+
+
+def _printable(value: str) -> str:
+    """Escape control characters so a request can't write its own log lines."""
+    return value.encode("unicode_escape").decode("ascii")
 
 
 class BearerAuthMiddleware:
@@ -58,8 +63,13 @@ class BearerAuthMiddleware:
         self._tokens = [(name, token.encode()) for name, token in tokens]
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope.get("path") == "/health":
+        if scope["type"] == "lifespan" or (
+            scope["type"] == "http" and scope.get("path") == "/health"
+        ):
             await self._app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            await send({"type": "websocket.close", "code": 1008})
             return
 
         header = b""
@@ -89,8 +99,8 @@ class BearerAuthMiddleware:
             access_log.info(
                 "caller=%s method=%s path=%s status=%s",
                 caller or "-",
-                scope.get("method", ""),
-                scope.get("path", ""),
+                _printable(scope.get("method", "")),
+                _printable(scope.get("path", "")),
                 status,
             )
 
