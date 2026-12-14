@@ -1,11 +1,28 @@
 # MWAA MCP Server
 
-[![PyPI](https://img.shields.io/pypi/v/awslabs.mwaa-mcp-server.svg)](https://pypi.org/project/awslabs.mwaa-mcp-server/)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![PyPI](https://img.shields.io/pypi/v/mwaa-mcp-server.svg)](https://pypi.org/project/mwaa-mcp-server/)
+[![CI](https://github.com/paschmaria/mwaa-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/paschmaria/mwaa-mcp-server/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 Model Context Protocol (MCP) server for Amazon Managed Workflows for Apache Airflow (MWAA).
 
-This MCP server provides comprehensive tools for managing MWAA environments and interacting with Apache Airflow through a unified interface. It enables AI assistants to help with workflow orchestration, DAG management, and operational tasks.
+It lets AI assistants work with your MWAA environments and the Airflow inside them: list and
+trigger DAGs, follow runs, read task logs, summarize failures, draw DAG graphs and run heatmaps,
+and manage environments.
+
+This is an independent project. It is not affiliated with or endorsed by Amazon Web Services.
+
+<!-- mcp-name: io.github.paschmaria/mwaa-mcp-server -->
+
+## Why this server
+
+AWS's general-purpose AWS MCP Server exposes AWS service APIs, which for MWAA means the
+environment-level calls (`ListEnvironments`, `GetEnvironment`, `CreateCliToken` and so on).
+This server works one level up, at the Airflow level: it calls Airflow's REST API through MWAA
+and shapes the results for an assistant. It covers DAGs, DAG runs, task instances and their
+logs, recent failures across DAGs, a failure summary drawn from the task log, DAG graphs, run
+heatmaps, connections, variables and import errors, plus MWAA environment management. Use it
+alongside the general server when you work on Airflow pipelines on MWAA.
 
 ## Features
 
@@ -18,9 +35,11 @@ This MCP server provides comprehensive tools for managing MWAA environments and 
 
 ### Airflow Operations
 
-- **DAG Management** - List, view, and trigger DAGs
-- **DAG Runs** - Monitor and manage workflow executions
+- **DAG Management** - List, view source, and trigger DAGs
+- **DAG Runs** - Monitor runs, and clear task instances to re-run them
 - **Task Instances** - Track individual task status and logs
+- **Failure diagnosis** - List recent failures and summarize a failed task from its log
+- **Visualizations** - DAG graphs and run heatmaps, rendered inline by MCP Apps-aware hosts
 - **Connections & Variables** - View Airflow connections and variables
 - **Import Errors** - Diagnose DAG parsing issues
 
@@ -70,11 +89,37 @@ register them.
 
 ## Prerequisites
 
-- **AWS Credentials**: Configure AWS credentials with appropriate permissions for MWAA
-- **Python**: Python 3.10 or higher
-- **uv**: Install uv for package management (recommended)
+- **AWS credentials** with the permissions listed under [Required AWS Permissions](#required-aws-permissions)
+- **Python** 3.10 or higher, or Docker
+- **[uv](https://docs.astral.sh/uv/)** (recommended) for `uvx`
 
 ## Installation
+
+Run it without installing, with uv:
+
+```bash
+uvx mwaa-mcp-server
+```
+
+Or install it with pip:
+
+```bash
+pip install mwaa-mcp-server
+mwaa-mcp-server
+```
+
+Or run the container image (`linux/amd64` and `linux/arm64`):
+
+```bash
+docker run -i --rm \
+  -e AWS_PROFILE=your-profile \
+  -e AWS_REGION=us-east-1 \
+  -v ~/.aws:/home/app/.aws:ro \
+  ghcr.io/paschmaria/mwaa-mcp-server:latest
+```
+
+The server speaks MCP over stdio by default, so an MCP client normally starts it for you; see
+[MCP Client Configuration](#mcp-client-configuration).
 
 ## Configuration
 
@@ -100,10 +145,18 @@ with no `name:` still works and is logged as `unnamed`; a bare token containing 
 as `name:token`, so name it. WebSocket connections are refused. It is always read-only: it refuses to start with `MWAA_MCP_READONLY=false`
 and hides every write tool listed under [Read-only mode](#read-only-mode).
 `MWAA_MCP_HOST` (default `127.0.0.1`) and `MWAA_MCP_PORT` (default `8000`) set the bind.
+The per-request access log uses the `mwaa_mcp_server.access` logger.
 
 ### MCP Client Configuration
 
-Add to your MCP client configuration file:
+#### Claude Code
+
+```bash
+claude mcp add mwaa \
+  --env AWS_PROFILE=your-profile \
+  --env AWS_REGION=us-east-1 \
+  -- uvx mwaa-mcp-server
+```
 
 #### Claude Desktop
 
@@ -115,11 +168,11 @@ Add to your MCP client configuration file:
   "mcpServers": {
     "mwaa": {
       "command": "uvx",
-      "args": ["path/to/mwaa-mcp-server"],
+      "args": ["mwaa-mcp-server"],
       "env": {
         "AWS_PROFILE": "your-profile",
         "AWS_REGION": "us-east-1",
-        "MWAA_MCP_READONLY": "false",
+        "MWAA_MCP_READONLY": "true",
         "FASTMCP_LOG_LEVEL": "ERROR"
       }
     }
@@ -127,7 +180,28 @@ Add to your MCP client configuration file:
 }
 ```
 
-or docker after a successful `docker build -t mwaa-mcp-server .`:
+#### Cursor
+
+`~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project) takes the same shape:
+
+```json
+{
+  "mcpServers": {
+    "mwaa": {
+      "command": "uvx",
+      "args": ["mwaa-mcp-server"],
+      "env": {
+        "AWS_PROFILE": "your-profile",
+        "AWS_REGION": "us-east-1"
+      }
+    }
+  }
+}
+```
+
+#### Docker
+
+Any of the clients above can run the image instead of `uvx`:
 
 ```json
 {
@@ -143,20 +217,17 @@ or docker after a successful `docker build -t mwaa-mcp-server .`:
         "--env",
         "AWS_REGION=us-east-1",
         "--env",
-        "MWAA_MCP_READONLY=false",
-        "--env",
-        "FASTMCP_LOG_LEVEL=ERROR",
+        "MWAA_MCP_READONLY=true",
         "-v",
-        "~/.aws:/home/app/.aws:ro",
-        "mwaa-mcp-server:latest"
-      ],
-      "env": {},
-      "disabled": false,
-      "autoApprove": []
+        "/Users/you/.aws:/home/app/.aws:ro",
+        "ghcr.io/paschmaria/mwaa-mcp-server:latest"
+      ]
     }
   }
 }
 ```
+
+Use an absolute path for the `~/.aws` mount; MCP clients do not expand `~`.
 
 #### Other MCP Clients
 
@@ -215,6 +286,7 @@ The IAM user or role needs the following permissions:
         "airflow:CreateCliToken",
         "airflow:CreateWebLoginToken",
         "airflow:GetEnvironment",
+        "airflow:InvokeRestApi",
         "airflow:ListEnvironments"
       ],
       "Resource": "*"
@@ -222,6 +294,9 @@ The IAM user or role needs the following permissions:
   ]
 }
 ```
+
+`airflow:InvokeRestApi` covers every Airflow-level tool (DAGs, runs, tasks, logs, connections,
+variables, import errors). Scope `Resource` to specific environments if you prefer.
 
 ### Additional Permissions for Write Operations
 
@@ -239,44 +314,20 @@ The IAM user or role needs the following permissions:
 
 ## Development
 
-### Setup Development Environment
+See [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ```bash
-# Clone the repository
 git clone https://github.com/paschmaria/mwaa-mcp-server.git
 cd mwaa-mcp-server
-
-# Create virtual environment and install dependencies
-uv venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-
-# Install in development mode with all dev dependencies
-uv sync --dev
-
-# Or using pip
-pip install -r requirements-dev.txt
-```
-
-### Running Tests
-
-```bash
-# Run all tests
-pytest
-
-# Run with coverage
-pytest --cov=awslabs.mwaa_mcp_server
-
-# Run specific test
-pytest tests/test_tools.py::test_list_environments
+uv sync --frozen --group dev
+uv run --frozen pytest
 ```
 
 ### Building Docker Image
 
 ```bash
-# Build image
 docker build -t mwaa-mcp-server .
 
-# Run container with all environment variables
 docker run -it --rm \
   -e AWS_PROFILE=default \
   -e AWS_REGION=us-east-1 \
@@ -307,8 +358,9 @@ docker run -it --rm \
 
 ## Contributing
 
-We welcome contributions! Please see our [Contributing Guide](CONTRIBUTING.md) for details.
+Issues and pull requests are welcome at
+[github.com/paschmaria/mwaa-mcp-server](https://github.com/paschmaria/mwaa-mcp-server).
 
 ## License
 
-This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
+Licensed under the Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

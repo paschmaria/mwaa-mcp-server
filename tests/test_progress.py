@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastmcp import Client
 
-from awslabs.mwaa_mcp_server import server
-from awslabs.mwaa_mcp_server import tools as tools_module
+from mwaa_mcp_server import server
+from mwaa_mcp_server import tools as tools_module
 
 
 def _run(state):
@@ -150,7 +150,7 @@ BACKGROUND_TASK_SCRIPT = """
 import asyncio
 from unittest.mock import AsyncMock, Mock, patch
 from fastmcp import Client
-from awslabs.mwaa_mcp_server import server, tools
+from mwaa_mcp_server import server, tools
 
 server.tools.mwaa_client = Mock()
 server.tools.mwaa_client.invoke_rest_api.side_effect = [

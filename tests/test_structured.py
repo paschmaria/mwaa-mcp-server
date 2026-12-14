@@ -7,7 +7,7 @@ import pytest
 from botocore.exceptions import ClientError
 from fastmcp import Client
 
-from awslabs.mwaa_mcp_server import server
+from mwaa_mcp_server import server
 
 TEXT_ONLY = {"airflow_best_practices", "dag_design_guidance"}
 

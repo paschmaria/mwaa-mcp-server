@@ -7,7 +7,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 
-from awslabs.mwaa_mcp_server import server
+from mwaa_mcp_server import server
 
 
 @pytest.fixture

@@ -9,7 +9,7 @@ from botocore.exceptions import ClientError
 from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 
-from awslabs.mwaa_mcp_server import server
+from mwaa_mcp_server import server
 
 TRACEBACK = "\n".join(
     [
@@ -41,8 +41,10 @@ class FakeAirflow:
                     raise result
                 return {"RestApiResponse": result, "RestApiStatusCode": 200}
         raise ClientError(
-            {"Error": {"Code": "RestApiClientException", "Message": "Not Found"},
-             "RestApiStatusCode": 404},
+            {
+                "Error": {"Code": "RestApiClientException", "Message": "Not Found"},
+                "RestApiStatusCode": 404,
+            },
             "InvokeRestApi",
         )
 
@@ -302,9 +304,7 @@ async def test_dag_changes_diffs_two_versions_on_airflow_3(airflow):
         }
     )
     async with Client(server.mcp) as client:
-        result = await client.call_tool(
-            "dag_changes", {"environment_name": "env", "dag_id": "etl"}
-        )
+        result = await client.call_tool("dag_changes", {"environment_name": "env", "dag_id": "etl"})
     data = result.structured_content
     assert data["versions_supported"] is True
     diff = data["source_diff"]
@@ -329,10 +329,14 @@ async def test_dag_changes_uses_the_versions_of_two_runs(airflow):
 
     airflow(
         {
-            ("GET", "/dags/etl/dagRuns/old"): {"dag_run_id": "old", "dag_versions": [
-                {"version_number": 3}]},
-            ("GET", "/dags/etl/dagRuns/new"): {"dag_run_id": "new", "dag_versions": [
-                {"version_number": 3}, {"version_number": 5}]},
+            ("GET", "/dags/etl/dagRuns/old"): {
+                "dag_run_id": "old",
+                "dag_versions": [{"version_number": 3}],
+            },
+            ("GET", "/dags/etl/dagRuns/new"): {
+                "dag_run_id": "new",
+                "dag_versions": [{"version_number": 3}, {"version_number": 5}],
+            },
             ("GET", "/dags/etl/dagVersions"): {"dag_versions": [{"version_number": 5}]},
             ("GET", "/dagSources/etl"): {"content": "x"},
             ("GET", "/dags/etl/dagRuns/old/taskInstances"): tis(("a", "BashOperator")),

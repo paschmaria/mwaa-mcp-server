@@ -7,3 +7,7 @@ __pycache__/
 .DS_Store
 .env
 mwaa-mcp-wrapper.sh
+.coverage
+.claude/
+.cursor/
+dist/

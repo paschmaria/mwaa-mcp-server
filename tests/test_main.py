@@ -5,9 +5,9 @@ from unittest.mock import patch
 import pytest
 from starlette.testclient import TestClient
 
-from awslabs.mwaa_mcp_server import main as entry
-from awslabs.mwaa_mcp_server import server
-from awslabs.mwaa_mcp_server.http_auth import load_tokens
+from mwaa_mcp_server import main as entry
+from mwaa_mcp_server import server
+from mwaa_mcp_server.http_auth import load_tokens
 
 TOKEN = "test-token"
 MCP_HEADERS = {
@@ -125,7 +125,7 @@ def test_load_tokens_refuses_bad_entries(raw, error):
 
 
 def test_access_log_names_the_caller_and_never_the_token(client, caplog):
-    caplog.set_level("INFO", logger="awslabs.mwaa_mcp_server.access")
+    caplog.set_level("INFO", logger="mwaa_mcp_server.access")
     _list_tools(client, {"Authorization": f"Bearer {TOKEN}"})
     _list_tools(client, {"Authorization": "Bearer other-token"})
     _list_tools(client, {"Authorization": "Bearer wrong"})
@@ -139,7 +139,7 @@ def test_access_log_names_the_caller_and_never_the_token(client, caplog):
 
 
 def test_access_log_escapes_the_path(client, caplog):
-    caplog.set_level("INFO", logger="awslabs.mwaa_mcp_server.access")
+    caplog.set_level("INFO", logger="mwaa_mcp_server.access")
     client.get("/x%0acaller=agent%20status=200")
     lines = [r.getMessage() for r in caplog.records if r.name.endswith(".access")]
     assert lines == ["caller=- method=GET path=/x\\ncaller=agent status=200 status=401"]

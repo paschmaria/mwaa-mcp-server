@@ -7,18 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+First release under this project's own name, published to PyPI, GHCR and the MCP Registry.
+
+### Breaking
+- The distribution is renamed from `awslabs.mwaa-mcp-server` to `mwaa-mcp-server` and the import package from `awslabs.mwaa_mcp_server` to `mwaa_mcp_server`. Install with `uvx mwaa-mcp-server` or `pip install mwaa-mcp-server`; the `mwaa-mcp-server` console script is unchanged. `python -m awslabs.mwaa_mcp_server` becomes `python -m mwaa_mcp_server`.
+- Logger names move with the package: the HTTP access logger `awslabs.mwaa_mcp_server.access` is now `mwaa_mcp_server.access`, and module loggers are `mwaa_mcp_server.*`. Update any log filters or handlers keyed on the old names.
+- `server.json` now follows the official MCP Registry format (`io.github.paschmaria/mwaa-mcp-server`) and describes the PyPI package and the `ghcr.io/paschmaria/mwaa-mcp-server` image instead of a hosted proxy endpoint. The `hosted` dependency group (`mcp-proxy-for-aws`) is removed.
+
+### Added
+- Streamable-HTTP transport (`--transport streamable-http` or `MWAA_MCP_TRANSPORT`): bearer-authenticated through `MWAA_MCP_AUTH_TOKENS`, always read-only, with an unauthenticated `/health`. Each token is named (`name:token`) and every request logs the caller's name, method, path and status, never the token.
+- `get_dag_run_heatmap` returns a `text_grid` fallback for hosts that cannot render the MCP App, and the UI templates surface widget render failures.
+- `clear_task_instances` tool: clears task instances of a DAG run (the Airflow UI Clear action) with `include_downstream`, `include_upstream`, `include_future`, `include_past`, `only_failed` and `reset_dag_runs`. Defaults to `dry_run=True` and is blocked when `MWAA_MCP_READONLY` is true.
+- 6 new tests covering the two Airflow 3.x endpoint shifts and the `order_by` default (including a guard that `list_recent_failures` task-instance mode passes it through).
+- LICENSE (Apache-2.0), project URLs, keywords and classifiers.
+- GitHub Actions: CI on pull requests and `main`, and a release workflow on `v*` tags that publishes to PyPI (Trusted Publishing), pushes a multi-arch image to GHCR, and publishes `server.json` to the MCP Registry.
+
+### Changed
+- Author and copyright are Paschal Onuorah; this is an independent project, not an AWS package.
+- The Docker image installs from `uv.lock`, runs the `mwaa-mcp-server` entry point as a non-root user whose home is `/home/app` (matching the documented `~/.aws` mount), and carries the MCP Registry ownership label.
+- `list_task_instances` now accepts an `order_by` parameter (default `-start_date`). The default flips the underlying Airflow endpoint from oldest-first to newest-first, matching the behavior callers expect for diagnostic queries. The `summary` and the `next_resource_uri` for follow-up pages both echo the applied `order_by`.
+
 ### Fixed
-- `get_dag_source` now works against Airflow 3.x. The old single-call path `/dags/{dag_id}/dagSource` was removed and returns `404 "API route not found"`. The replacement is a two-step flow: `GET /dags/{dag_id}` returns a `file_token` for the DAG file, then `GET /dagSources/{file_token}` returns the source. Both calls happen inside `get_dag_source` so the public surface stays one-shot.
+- `fastmcp` is capped below 4. fastmcp 4 removed `fastmcp.server.apps`, so a fresh install that resolved fastmcp 4 failed at import.
+- `get_dag_source` now works against Airflow 3.x. The old path `/dags/{dag_id}/dagSource` was removed and returns `404 "API route not found"`; the tool now calls `GET /dagSources/{dag_id}`, with an optional `version_number`.
 - `get_import_errors` now uses the top-level `/importErrors` endpoint (Airflow 3.x) instead of `/dags/importErrors`. The old path was being parsed as `/dags/{dag_id="importErrors"}` and returned `404 "Dag with id importErrors was not found"`.
 - `list_recent_failures` (task-instance mode) now passes `order_by=-start_date` to Airflow so the batch endpoint returns the most recent failures first. Without this, Airflow defaulted to oldest-first and `days=3` returned an empty result when the env had a long failure history (the recent rows were buried in later pages). The client-side filter+sort added in 0.2.0 stays in place as belt-and-braces.
 - MCP App iframes (`dag_graph_ui`, `run_heatmap_ui`) now load the SDK via `https://esm.sh/@modelcontextprotocol/ext-apps@1.7.1?bundle` so all transitive deps (notably zod) are inlined into a single response. Without `?bundle`, the SDK module loaded but its `zod` import resolved from an esm.sh subdomain not in the iframe's CSP `connect-src`, leaving the schema layer half-initialised and throwing `TypeError: t.custom is not a function` at `types.ts:22` the moment the SDK called `zod.custom(...)`. The heatmap and DAG graph iframes therefore stayed at "Waiting for tool output..." indefinitely even though the resource was being served correctly.
-
-### Changed
-- `list_task_instances` now accepts an `order_by` parameter (default `-start_date`). The default flips the underlying Airflow endpoint from oldest-first to newest-first, matching the behavior callers expect for diagnostic queries. The `summary` and the `next_resource_uri` for follow-up pages both echo the applied `order_by`.
-
-### Added
-- `clear_task_instances` tool: clears task instances of a DAG run (the Airflow UI Clear action) with `include_downstream`, `include_upstream`, `include_future`, `include_past`, `only_failed` and `reset_dag_runs`. Defaults to `dry_run=True` and is blocked when `MWAA_MCP_READONLY` is true.
-- 6 new tests covering the two Airflow 3.x endpoint shifts and the `order_by` default (including a guard that `list_recent_failures` task-instance mode passes it through).
 
 ## [0.2.0] - 2026-05-27
 

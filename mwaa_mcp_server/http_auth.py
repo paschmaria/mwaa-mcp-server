@@ -13,7 +13,7 @@ Send = Callable[[dict], Awaitable[None]]
 UNNAMED = "unnamed"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
-access_log = logging.getLogger("awslabs.mwaa_mcp_server.access")
+access_log = logging.getLogger("mwaa_mcp_server.access")
 access_log.setLevel(logging.INFO)
 
 

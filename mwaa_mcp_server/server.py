@@ -1,4 +1,4 @@
-"""MWAA MCP Server - Model Context Protocol server for Amazon Managed Workflows for Apache Airflow."""
+"""MCP server for Amazon Managed Workflows for Apache Airflow (MWAA)."""
 
 import importlib.util
 import json
@@ -46,8 +46,8 @@ from .models import (
     WebLoginTokenResult,
 )
 from .pagination import DEFAULT_PAGE_SIZE
-from .tools import MWAATools
 from .prompts import AIRFLOW_BEST_PRACTICES, DAG_DESIGN_GUIDANCE
+from .tools import MWAATools
 from .ui_templates import (
     DAG_GRAPH_HTML,
     DAG_GRAPH_URI,
@@ -60,8 +60,8 @@ from .ui_templates import (
 # the legacy ``/app-with-deps`` subpath used to do on unpkg before
 # being removed in 1.x). unpkg is kept for Mermaid.
 _UI_CSP = ResourceCSP(
-    connect_domains=["https://unpkg.com", "https://esm.sh"],
-    resource_domains=["https://unpkg.com", "https://esm.sh"],
+    connectDomains=["https://unpkg.com", "https://esm.sh"],
+    resourceDomains=["https://unpkg.com", "https://esm.sh"],
 )
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -74,7 +74,9 @@ logging.basicConfig(level=getattr(logging, os.getenv("FASTMCP_LOG_LEVEL", "ERROR
 # Initialize the MCP server
 mcp = FastMCP(
     name="mwaa-mcp-server",
-    instructions="Model Context Protocol server for Amazon Managed Workflows for Apache Airflow (MWAA)",
+    instructions=(
+        "Model Context Protocol server for Amazon Managed Workflows for Apache Airflow (MWAA)"
+    ),
 )
 
 # Initialize tools
@@ -317,7 +319,8 @@ async def create_environment(
         network_configuration: VPC configuration with SubnetIds and SecurityGroupIds
         source_bucket_arn: ARN of the S3 bucket containing DAGs
         airflow_version: Apache Airflow version (e.g., "2.7.2")
-        environment_class: Environment size (mw1.small, mw1.medium, mw1.large, mw1.xlarge, mw1.2xlarge)
+        environment_class: Environment size
+            (mw1.small, mw1.medium, mw1.large, mw1.xlarge, mw1.2xlarge)
         max_workers: Maximum number of workers (1-25)
         min_workers: Minimum number of workers (1-25)
         schedulers: Number of schedulers (2-5)
@@ -825,7 +828,7 @@ async def get_task_logs(
     return _linked(_ok(TaskLog, result))
 
 
-@_tool("get_dag_graph", "Get DAG graph", app=AppConfig(resource_uri=DAG_GRAPH_URI))
+@_tool("get_dag_graph", "Get DAG graph", app=AppConfig(resourceUri=DAG_GRAPH_URI))
 async def get_dag_graph(
     environment_name: str,
     dag_id: str,
@@ -864,7 +867,7 @@ async def dag_graph_ui() -> str:
     return DAG_GRAPH_HTML
 
 
-@_tool("get_dag_run_heatmap", "DAG run heatmap", app=AppConfig(resource_uri=RUN_HEATMAP_URI))
+@_tool("get_dag_run_heatmap", "DAG run heatmap", app=AppConfig(resourceUri=RUN_HEATMAP_URI))
 async def get_dag_run_heatmap(
     environment_name: str,
     dag_id: str,
@@ -933,7 +936,9 @@ async def list_recent_failures(
         dag_id=dag_id,
         days=int(days) if days is not None else 7,
         limit=int(limit) if limit is not None else 50,
-        include_upstream_failed=bool(include_upstream_failed) if include_upstream_failed is not None else True,
+        include_upstream_failed=bool(include_upstream_failed)
+        if include_upstream_failed is not None
+        else True,
     )
     return _linked(_ok(RecentFailures, result))
 
@@ -1315,6 +1320,7 @@ async def get_import_errors(
 # Resource handlers — follow-up URIs returned by list_* and get_task_logs.
 # These are stateless: every parameter needed to re-fetch the slice is
 # encoded in the URI itself.
+
 
 @mcp.resource(
     "mwaa://logs/{environment_name}/{dag_id}/{dag_run_id}/{task_id}{?try_number}",

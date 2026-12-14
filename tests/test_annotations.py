@@ -8,7 +8,7 @@ import sys
 import pytest
 from fastmcp import Client
 
-from awslabs.mwaa_mcp_server import server
+from mwaa_mcp_server import server
 
 EXPECTED_WRITES = {
     "create_environment": {"destructiveHint": False, "idempotentHint": False},
@@ -59,7 +59,7 @@ def _registered_names(readonly_env):
         env["MWAA_MCP_READONLY"] = readonly_env
     code = (
         "import asyncio, json\n"
-        "from awslabs.mwaa_mcp_server.server import mcp, WRITE_TOOLS\n"
+        "from mwaa_mcp_server.server import mcp, WRITE_TOOLS\n"
         "names = [t.name for t in asyncio.run(mcp.list_tools())]\n"
         "print(json.dumps({'names': names, 'writes': sorted(WRITE_TOOLS)}))\n"
     )

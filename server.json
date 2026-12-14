@@ -1,39 +1,92 @@
 {
-    "name": "AWS MWAA MCP Server",
-    "version": "1.0.0",
-    "description": "Amazon MWAA environment management and Airflow workflow orchestration",
-    "package": {
-        "name": "mcp-proxy-for-aws",
-        "version": "1.1.1",
-        "registry": "pypi",
-        "runtime": "uvx",
-        "transport": "stdio"
-    },
-    "endpoint": "https://mcp-runtime.{region}.api.aws/sse",
-    "args": [
-        "https://mcp-runtime.{region}.api.aws/sse",
-        "--service",
-        "mwaa-mcp",
-        "--profile",
-        "{profile}",
-        "--region",
-        "{region}"
-    ],
-    "variables": {
-        "region": {
-            "description": "AWS region for MWAA operations",
-            "default": "us-east-1"
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.paschmaria/mwaa-mcp-server",
+  "title": "MWAA MCP Server",
+  "description": "Airflow on Amazon MWAA: DAGs, runs, task logs, failure summaries and environments",
+  "version": "0.3.0",
+  "websiteUrl": "https://github.com/paschmaria/mwaa-mcp-server",
+  "repository": {
+    "url": "https://github.com/paschmaria/mwaa-mcp-server",
+    "source": "github",
+    "id": "1033229124"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "mwaa-mcp-server",
+      "version": "0.3.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "AWS_PROFILE",
+          "description": "AWS credential profile; omit to use the default credential chain"
         },
-        "profile": {
-            "description": "AWS credential profile to use",
-            "default": "default"
+        {
+          "name": "AWS_REGION",
+          "description": "AWS region of your MWAA environments",
+          "default": "us-east-1"
+        },
+        {
+          "name": "MWAA_MCP_READONLY",
+          "description": "Set to false to allow tools that create, change, trigger or clear",
+          "format": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "FASTMCP_LOG_LEVEL",
+          "description": "Log level",
+          "choices": ["ERROR", "WARNING", "INFO", "DEBUG"],
+          "default": "ERROR"
         }
+      ]
     },
-    "source": {
-        "url": "https://github.com/awslabs/mcp",
-        "directory": "src/mwaa-mcp-server"
-    },
-    "documentation": {
-        "url": "https://docs.aws.amazon.com/mwaa/latest/userguide/"
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/paschmaria/mwaa-mcp-server:0.3.0",
+      "runtimeHint": "docker",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "AWS_ACCESS_KEY_ID",
+          "description": "AWS access key ID",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "AWS_SECRET_ACCESS_KEY",
+          "description": "AWS secret access key",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "AWS_SESSION_TOKEN",
+          "description": "AWS session token, for temporary credentials",
+          "isSecret": true
+        },
+        {
+          "name": "AWS_REGION",
+          "description": "AWS region of your MWAA environments",
+          "default": "us-east-1"
+        },
+        {
+          "name": "MWAA_MCP_READONLY",
+          "description": "Set to false to allow tools that create, change, trigger or clear",
+          "format": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "FASTMCP_LOG_LEVEL",
+          "description": "Log level",
+          "choices": ["ERROR", "WARNING", "INFO", "DEBUG"],
+          "default": "ERROR"
+        }
+      ]
     }
+  ]
 }

@@ -1,18 +1,18 @@
 """Tests for MWAA MCP Server."""
 
 import json
+from unittest.mock import Mock, patch
 
 import pytest
 from botocore.exceptions import ClientError
-from unittest.mock import Mock, patch
 
-from awslabs.mwaa_mcp_server.tools import MWAATools
+from mwaa_mcp_server.tools import MWAATools
 
 
 @pytest.fixture
 def mock_boto_client():
     """Mock boto3 MWAA client."""
-    with patch("awslabs.mwaa_mcp_server.tools.boto3") as mock_boto:
+    with patch("mwaa_mcp_server.tools.boto3") as mock_boto:
         mock_client = Mock()
         mock_boto.client.return_value = mock_client
         yield mock_client
@@ -210,7 +210,7 @@ class TestAirflowApiTools:
             "RestApiStatusCode": 200,
         }
 
-        result = await mwaa_tools.list_dags("test-env")
+        await mwaa_tools.list_dags("test-env")
 
         mock_boto_client.invoke_rest_api.assert_called_once()
         call_args = mock_boto_client.invoke_rest_api.call_args
@@ -224,7 +224,7 @@ class TestAirflowApiTools:
             "RestApiStatusCode": 200,
         }
 
-        result = await mwaa_tools.get_dag("test-env", "test_dag")
+        await mwaa_tools.get_dag("test-env", "test_dag")
 
         call_args = mock_boto_client.invoke_rest_api.call_args
         assert "/dags/test_dag" in call_args.kwargs["Path"]
@@ -236,7 +236,7 @@ class TestAirflowApiTools:
             "RestApiStatusCode": 200,
         }
 
-        result = await mwaa_tools.trigger_dag_run("test-env", "test_dag", dag_run_id="manual__test")
+        await mwaa_tools.trigger_dag_run("test-env", "test_dag", dag_run_id="manual__test")
 
         call_args = mock_boto_client.invoke_rest_api.call_args
         assert call_args.kwargs["Method"] == "POST"
@@ -290,7 +290,7 @@ class TestAirflowApiTools:
             "RestApiStatusCode": 200,
         }
 
-        result = await mwaa_tools.get_task_logs("test-env", "dag1", "run1", "task1", 2)
+        await mwaa_tools.get_task_logs("test-env", "dag1", "run1", "task1", 2)
 
         call_args = mock_boto_client.invoke_rest_api.call_args
         assert "/logs/2" in call_args.kwargs["Path"]
@@ -302,7 +302,7 @@ class TestAirflowApiTools:
             "RestApiStatusCode": 200,
         }
 
-        result = await mwaa_tools.get_task_logs("test-env", "dag1", "run1", "task1")
+        await mwaa_tools.get_task_logs("test-env", "dag1", "run1", "task1")
 
         call_args = mock_boto_client.invoke_rest_api.call_args
         assert "/logs/1" in call_args.kwargs["Path"]
@@ -314,7 +314,7 @@ class TestAirflowApiTools:
             "RestApiStatusCode": 200,
         }
 
-        result = await mwaa_tools.list_connections("test-env")
+        await mwaa_tools.list_connections("test-env")
 
         call_args = mock_boto_client.invoke_rest_api.call_args
         assert "/connections" in call_args.kwargs["Path"]
@@ -326,7 +326,7 @@ class TestAirflowApiTools:
             "RestApiStatusCode": 200,
         }
 
-        result = await mwaa_tools.list_variables("test-env")
+        await mwaa_tools.list_variables("test-env")
 
         call_args = mock_boto_client.invoke_rest_api.call_args
         assert "/variables" in call_args.kwargs["Path"]
@@ -338,7 +338,7 @@ class TestAirflowApiTools:
             "RestApiStatusCode": 200,
         }
 
-        result = await mwaa_tools.get_import_errors("test-env")
+        await mwaa_tools.get_import_errors("test-env")
 
         call_args = mock_boto_client.invoke_rest_api.call_args
         path = call_args.kwargs["Path"]
@@ -355,9 +355,7 @@ class TestAirflowApiErrorSurfacing:
     """
 
     @pytest.mark.asyncio
-    async def test_client_error_surfaces_status_and_body(
-        self, mwaa_tools, mock_boto_client
-    ):
+    async def test_client_error_surfaces_status_and_body(self, mwaa_tools, mock_boto_client):
         # Simulate MWAA raising RestApiClientException with the Airflow body
         # tucked into the response payload. boto exposes it via e.response.
         airflow_body = {"detail": "DAG with dag_id: foo was not found"}
@@ -413,9 +411,7 @@ class TestListRecentFailures:
     """
 
     @pytest.mark.asyncio
-    async def test_task_instance_mode_filters_old_failures(
-        self, mwaa_tools, mock_boto_client
-    ):
+    async def test_task_instance_mode_filters_old_failures(self, mwaa_tools, mock_boto_client):
         # Mix of old (Feb) and recent (within lookback) task instances.
         # The Feb ones should be filtered out; the recent ones should be
         # ordered newest-first.
@@ -457,7 +453,7 @@ class TestListRecentFailures:
             def now(cls, tz=None):
                 return _dt.datetime(2026, 5, 27, 12, 0, 0, tzinfo=tz)
 
-        with patch("awslabs.mwaa_mcp_server.tools.datetime", _FixedDT):
+        with patch("mwaa_mcp_server.tools.datetime", _FixedDT):
             result = await mwaa_tools.list_recent_failures(
                 environment_name="test-env",
                 days=3,  # cutoff = 2026-05-24T12:00:00Z
@@ -475,9 +471,7 @@ class TestListRecentFailures:
         assert summary.get("client_sorted") == "start_date desc"
 
     @pytest.mark.asyncio
-    async def test_dag_id_mode_filters_old_failures(
-        self, mwaa_tools, mock_boto_client
-    ):
+    async def test_dag_id_mode_filters_old_failures(self, mwaa_tools, mock_boto_client):
         # When dag_id is passed we use the dag_runs endpoint; same kind of
         # client-side filter applies. Existing code already had it for this
         # branch — this test guards against future regressions.
@@ -507,7 +501,7 @@ class TestListRecentFailures:
             def now(cls, tz=None):
                 return _dt.datetime(2026, 5, 27, 12, 0, 0, tzinfo=tz)
 
-        with patch("awslabs.mwaa_mcp_server.tools.datetime", _FixedDT):
+        with patch("mwaa_mcp_server.tools.datetime", _FixedDT):
             result = await mwaa_tools.list_recent_failures(
                 environment_name="test-env",
                 dag_id="my_dag",
@@ -530,9 +524,7 @@ class TestGetDagRunHeatmap:
     """
 
     @pytest.mark.asyncio
-    async def test_filters_task_instances_outside_window(
-        self, mwaa_tools, mock_boto_client
-    ):
+    async def test_filters_task_instances_outside_window(self, mwaa_tools, mock_boto_client):
         mock_boto_client.invoke_rest_api.return_value = {
             "RestApiResponse": {
                 "task_instances": [
@@ -566,10 +558,8 @@ class TestGetDagRunHeatmap:
             def now(cls, tz=None):
                 return _dt.datetime(2026, 5, 27, 12, 0, 0, tzinfo=tz)
 
-        with patch("awslabs.mwaa_mcp_server.tools.datetime", _FixedDT):
-            result = await mwaa_tools.get_dag_run_heatmap(
-                "test-env", "my_dag", days=3
-            )
+        with patch("mwaa_mcp_server.tools.datetime", _FixedDT):
+            result = await mwaa_tools.get_dag_run_heatmap("test-env", "my_dag", days=3)
 
         dates = result["execution_dates"]
         # Out-of-window date must not appear; in-window date must.
@@ -610,10 +600,8 @@ class TestGetDagRunHeatmap:
             def now(cls, tz=None):
                 return _dt.datetime(2026, 5, 27, 12, 0, 0, tzinfo=tz)
 
-        with patch("awslabs.mwaa_mcp_server.tools.datetime", _FixedDT):
-            result = await mwaa_tools.get_dag_run_heatmap(
-                "test-env", "my_dag", days=3
-            )
+        with patch("mwaa_mcp_server.tools.datetime", _FixedDT):
+            result = await mwaa_tools.get_dag_run_heatmap("test-env", "my_dag", days=3)
 
         # The null-start_date failure should still be present because its
         # logical_date is inside the window.
@@ -621,88 +609,36 @@ class TestGetDagRunHeatmap:
         assert "queued_then_failed" in result["task_ids"]
 
 
-class TestGetDagSourceTwoStep:
-    """Airflow 3.x removed ``/dags/{dag_id}/dagSource`` (returns 404 "API
-    route not found"). The replacement is a two-step flow:
-
-    1. ``GET /dags/{dag_id}`` returns a ``file_token`` for the DAG file
-    2. ``GET /dagSources/{file_token}`` returns the source
-
-    These tests guard against regressing to the broken single-call form.
-    """
+class TestGetDagSource:
+    """Airflow 3.x serves a DAG's source at ``GET /dagSources/{dag_id}``."""
 
     @pytest.mark.asyncio
-    async def test_two_step_flow(self, mwaa_tools, mock_boto_client):
-        # First call to /dags/{dag_id} returns file_token; second call to
-        # /dagSources/{file_token} returns source text.
-        mock_boto_client.invoke_rest_api.side_effect = [
-            {
-                "RestApiResponse": {
-                    "dag_id": "my_dag",
-                    "file_token": "ABCDEF_token_xyz",
-                },
-                "RestApiStatusCode": 200,
-            },
-            {
-                "RestApiResponse": {"content": "from airflow import DAG\n..."},
-                "RestApiStatusCode": 200,
-            },
-        ]
-
-        result = await mwaa_tools.get_dag_source("test-env", "my_dag")
-
-        # Two boto calls in order.
-        assert mock_boto_client.invoke_rest_api.call_count == 2
-        first_path = mock_boto_client.invoke_rest_api.call_args_list[0].kwargs["Path"]
-        second_path = mock_boto_client.invoke_rest_api.call_args_list[1].kwargs["Path"]
-        assert first_path == "/dags/my_dag"
-        assert second_path == "/dagSources/ABCDEF_token_xyz"
-        # Second call's response is what get_dag_source returns.
-        assert result.get("RestApiResponse", {}).get("content", "").startswith("from airflow")
-        # Old broken path must not appear anywhere.
-        all_paths = [
-            c.kwargs["Path"]
-            for c in mock_boto_client.invoke_rest_api.call_args_list
-        ]
-        assert not any("/dagSource" in p and "/dagSources/" not in p for p in all_paths)
-
-    @pytest.mark.asyncio
-    async def test_missing_file_token_returns_error_without_second_call(
-        self, mwaa_tools, mock_boto_client
-    ):
-        # If Airflow's /dags/{dag_id} response doesn't include a file_token
-        # (shouldn't happen in 3.x, but guard against it), we must not call
-        # /dagSources/None — return an explicit error instead.
+    async def test_single_call_by_dag_id(self, mwaa_tools, mock_boto_client):
         mock_boto_client.invoke_rest_api.return_value = {
-            "RestApiResponse": {"dag_id": "my_dag"},  # no file_token
+            "RestApiResponse": {"content": "from airflow import DAG\n..."},
             "RestApiStatusCode": 200,
         }
 
         result = await mwaa_tools.get_dag_source("test-env", "my_dag")
 
-        assert "error" in result
-        assert "file_token" in result["error"]
-        # Only the first call should have happened.
         assert mock_boto_client.invoke_rest_api.call_count == 1
+        call = mock_boto_client.invoke_rest_api.call_args.kwargs
+        assert call["Path"] == "/dagSources/my_dag"
+        assert result["RestApiResponse"]["content"].startswith("from airflow")
 
     @pytest.mark.asyncio
-    async def test_propagates_first_call_error(self, mwaa_tools, mock_boto_client):
-        # If /dags/{dag_id} errors (e.g. DAG doesn't exist), bubble that up
-        # rather than trying the second call against an unknown file_token.
-        mock_boto_client.invoke_rest_api.side_effect = ClientError(
-            error_response={
-                "Error": {"Code": "RestApiClientException", "Message": ""},
-                "RestApiStatusCode": 404,
-                "RestApiResponse": {"detail": "DAG not found"},
-            },
-            operation_name="InvokeRestApi",
-        )
+    async def test_version_number_is_passed(self, mwaa_tools, mock_boto_client):
+        mock_boto_client.invoke_rest_api.return_value = {
+            "RestApiResponse": {"content": "x"},
+            "RestApiStatusCode": 200,
+        }
 
-        result = await mwaa_tools.get_dag_source("test-env", "missing_dag")
+        await mwaa_tools.get_dag_source("test-env", "my_dag", version_number=3)
 
-        assert result.get("rest_api_status_code") == 404
-        # Only one call attempted.
-        assert mock_boto_client.invoke_rest_api.call_count == 1
+        call = mock_boto_client.invoke_rest_api.call_args.kwargs
+        sent = {k: v for k, v in call.items() if k != "Name"}
+        assert "/dagSources/my_dag" in str(sent)
+        assert "version_number" in str(sent) and "3" in str(sent)
 
 
 class TestListTaskInstancesOrderBy:
@@ -715,9 +651,7 @@ class TestListTaskInstancesOrderBy:
     """
 
     @pytest.mark.asyncio
-    async def test_default_order_by_is_start_date_desc(
-        self, mwaa_tools, mock_boto_client
-    ):
+    async def test_default_order_by_is_start_date_desc(self, mwaa_tools, mock_boto_client):
         mock_boto_client.invoke_rest_api.return_value = {
             "RestApiResponse": {"task_instances": [], "total_entries": 0},
             "RestApiStatusCode": 200,
@@ -730,26 +664,20 @@ class TestListTaskInstancesOrderBy:
         assert "order_by=-start_date" in path
 
     @pytest.mark.asyncio
-    async def test_explicit_order_by_is_respected(
-        self, mwaa_tools, mock_boto_client
-    ):
+    async def test_explicit_order_by_is_respected(self, mwaa_tools, mock_boto_client):
         mock_boto_client.invoke_rest_api.return_value = {
             "RestApiResponse": {"task_instances": [], "total_entries": 0},
             "RestApiStatusCode": 200,
         }
 
-        await mwaa_tools.list_task_instances(
-            environment_name="test-env", order_by="end_date"
-        )
+        await mwaa_tools.list_task_instances(environment_name="test-env", order_by="end_date")
 
         path = mock_boto_client.invoke_rest_api.call_args.kwargs["Path"]
         assert "order_by=end_date" in path
         assert "order_by=-start_date" not in path
 
     @pytest.mark.asyncio
-    async def test_list_recent_failures_ti_mode_passes_order_by(
-        self, mwaa_tools, mock_boto_client
-    ):
+    async def test_list_recent_failures_ti_mode_passes_order_by(self, mwaa_tools, mock_boto_client):
         # Without a dag_id, list_recent_failures goes through the batch
         # task-instances endpoint. It must push order_by=-start_date so
         # Airflow returns the recent rows, not the first N oldest.
@@ -758,9 +686,7 @@ class TestListTaskInstancesOrderBy:
             "RestApiStatusCode": 200,
         }
 
-        await mwaa_tools.list_recent_failures(
-            environment_name="test-env", days=3
-        )
+        await mwaa_tools.list_recent_failures(environment_name="test-env", days=3)
 
         path = mock_boto_client.invoke_rest_api.call_args.kwargs["Path"]
         assert "order_by=-start_date" in path
