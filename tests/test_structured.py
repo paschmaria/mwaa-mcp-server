@@ -27,10 +27,10 @@ async def test_tools_advertise_typed_output_schemas():
     for tool in tools:
         if tool.name in TEXT_ONLY:
             continue
-        schema = tool.outputSchema
+        schema = tool.output_schema
         assert schema and schema.get("type") == "object", tool.name
         assert schema.get("properties"), tool.name
-    by_name = {t.name: t.outputSchema for t in tools}
+    by_name = {t.name: t.output_schema for t in tools}
     assert set(by_name["list_dag_runs"]["required"]) == {"summary", "dag_runs", "pagination"}
     assert "RestApiResponse" in by_name["get_dag"]["properties"]
 
@@ -46,8 +46,8 @@ async def test_list_dag_runs_returns_structured_content_and_matching_text(mwaa):
         result = await client.call_tool_mcp(
             "list_dag_runs", {"environment_name": "env", "dag_id": "d"}
         )
-    data = result.structuredContent
-    assert result.isError is False
+    data = result.structured_content
+    assert result.is_error is False
     assert [r["dag_run_id"] for r in data["dag_runs"]] == [f"r{i}" for i in range(25)]
     assert data["pagination"]["has_more"] is True
     assert data["pagination"]["next_resource_uri"].startswith("mwaa://dag_runs/env/d?")
@@ -80,7 +80,7 @@ async def test_errors_become_tool_errors_with_the_payload(mwaa):
     )
     async with Client(server.mcp) as client:
         result = await client.call_tool_mcp("get_dag", {"environment_name": "env", "dag_id": "x"})
-    assert result.isError is True
+    assert result.is_error is True
     payload = json.loads(result.content[0].text)
     assert payload["rest_api_status_code"] == 404
     assert payload["rest_api_response"] == {"detail": "DAG not found"}

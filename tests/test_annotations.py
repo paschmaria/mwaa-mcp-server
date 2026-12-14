@@ -34,9 +34,9 @@ async def test_every_tool_is_annotated():
         a = tool.annotations
         assert a is not None, tool.name
         assert tool.title and a.title == tool.title, tool.name
-        hints = (a.readOnlyHint, a.destructiveHint, a.idempotentHint, a.openWorldHint)
+        hints = (a.read_only_hint, a.destructive_hint, a.idempotent_hint, a.open_world_hint)
         assert None not in hints, tool.name
-        assert a.openWorldHint is (tool.name not in OFFLINE), tool.name
+        assert a.open_world_hint is (tool.name not in OFFLINE), tool.name
 
 
 @pytest.mark.asyncio
@@ -45,12 +45,12 @@ async def test_write_tools_are_marked_and_tracked():
     assert set(EXPECTED_WRITES) <= server.WRITE_TOOLS
     for name, a in tools.items():
         if name in server.WRITE_TOOLS:
-            assert a.readOnlyHint is False, name
+            assert a.read_only_hint is False, name
             if name in EXPECTED_WRITES:
-                assert a.destructiveHint is EXPECTED_WRITES[name]["destructiveHint"], name
-                assert a.idempotentHint is EXPECTED_WRITES[name]["idempotentHint"], name
+                assert a.destructive_hint is EXPECTED_WRITES[name]["destructiveHint"], name
+                assert a.idempotent_hint is EXPECTED_WRITES[name]["idempotentHint"], name
         else:
-            assert a.readOnlyHint is True and a.destructiveHint is False, name
+            assert a.read_only_hint is True and a.destructive_hint is False, name
 
 
 def _registered_names(readonly_env):

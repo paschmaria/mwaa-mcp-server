@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
+Built on FastMCP 4 and the MCP Python SDK v2, and speaks the 2026-07-28 protocol revision.
+
+### Breaking
+- Python 3.11 or newer is required. FastMCP 4.2 dropped Python 3.10.
+- `fastmcp` is now `>=4.2.9,<5`. Background tasks need the `fastmcp[tasks]` extra, as before, but run through the `io.modelcontextprotocol/tasks` extension, which clients use only on 2026-07-28 connections.
+- Resource-not-found errors use code `-32602` instead of `-32002` (SEP-2164, applied by the SDK).
+
+### Added
+- MCP 2026-07-28 alongside every earlier protocol version: stateless requests with no `initialize`, `server/discover`, `subscriptions/listen`, and `resultType` on every result.
+- Confirmations for `delete_environment`, `update_environment`, `clear_task_instances` and `rerun_failed_tasks` use multi round-trip requests on 2026-07-28 connections: the tool returns an `input_required` result asking the question, and runs only when the client retries with an accepted answer and the sealed request state minted for that exact question. Older connections keep the server-initiated prompt; clients that cannot prompt still need `confirm: true`.
+- Cache hints (`ttlMs`, `cacheScope`): lists may be reused for 5 minutes; reads of live Airflow data are stale at once; a DAG source at a given version may be reused for an hour. All hints are `private`.
+
+### Fixed
+- `serverInfo.version` reports this package's version instead of FastMCP's.
+
 ## [0.3.0] - 2026-12-14
 
 First release under this project's own name, published to PyPI, GHCR and the MCP Registry.
