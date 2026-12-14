@@ -38,6 +38,12 @@ This MCP server provides comprehensive tools for managing MWAA environments and 
   with the same JSON in a text block for clients that read text only. Field names are the
   ones the tools returned before. A failed MWAA or Airflow call comes back as a tool error
   (`isError: true`) whose text is the error payload, including Airflow's status code and body.
+- **Confirmation before destructive actions** - `delete_environment`, `update_environment` and
+  `clear_task_instances` (when not a dry run) ask the user to confirm through MCP elicitation,
+  naming the environment, DAG run and, for a clear, every task instance it would reset. A
+  declined or cancelled prompt changes nothing. A client without elicitation must pass
+  `confirm: true`, which the agent should only do once the user has agreed; a client that
+  can prompt is always prompted, whatever `confirm` says.
 
 ### Read-only mode
 

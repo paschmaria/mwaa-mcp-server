@@ -5,10 +5,12 @@ import logging
 import os
 from typing import Any, Callable, Dict, List, Optional, Set, Type, TypeVar
 
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
+from fastmcp.dependencies import CurrentContext
 from fastmcp.exceptions import ToolError
 from fastmcp.server.apps import AppConfig, ResourceCSP
-from mcp.types import ToolAnnotations
+from fastmcp.server.elicitation import AcceptedElicitation
+from mcp.types import ClientCapabilities, ElicitationCapability, ToolAnnotations
 from pydantic import BaseModel
 
 from .models import (
@@ -102,6 +104,72 @@ def _ok(model: Type[M], result: Dict[str, Any]) -> M:
     if "error" in result:
         raise ToolError(json.dumps(result, default=str))
     return model.model_validate(result)
+
+
+def _can_elicit(ctx: Context) -> bool:
+    try:
+        wanted = ClientCapabilities(elicitation=ElicitationCapability())
+        return ctx.session.check_client_capability(wanted)
+    except RuntimeError:
+        return False
+
+
+async def _confirm(ctx: Context, question: str, confirm: bool) -> None:
+    """Ask the user to approve a destructive action; raise unless they do.
+
+    A client that supports elicitation is always asked, whatever ``confirm`` says. Only a
+    client that cannot be asked falls back to an explicit ``confirm=true`` argument.
+    """
+    if _can_elicit(ctx):
+        answer = await ctx.elicit(question, response_type=bool)
+        if isinstance(answer, AcceptedElicitation) and answer.data is True:
+            return
+        raise ToolError(f"Not confirmed ({answer.action}); nothing was changed.")
+    if not confirm:
+        raise ToolError(
+            f"{question} This client cannot show a confirmation prompt: ask the user, and "
+            "call again with confirm=true only if they agree. Nothing was changed."
+        )
+
+
+async def _clear(
+    ctx: Context,
+    confirm: bool,
+    environment_name: str,
+    dag_id: str,
+    dag_run_id: str,
+    task_ids: List[str],
+    dry_run: bool,
+    **flags: bool,
+) -> Dict[str, Any]:
+    """Dry-run a clear; to apply it, show the user what it affects and ask first."""
+    preview = await tools.clear_task_instances(
+        environment_name, dag_id, dag_run_id, task_ids, dry_run=True, **flags
+    )
+    if dry_run or "error" in preview:
+        return preview
+    affected = (preview.get("RestApiResponse") or {}).get("task_instances") or []
+    if not affected:
+        return preview
+    labels = []
+    for ti in affected:
+        label = str(ti.get("task_id"))
+        map_index = ti.get("map_index")
+        if isinstance(map_index, int) and map_index >= 0:
+            label += f"[{map_index}]"
+        if ti.get("dag_run_id") not in (None, dag_run_id):
+            label += f" (run {ti['dag_run_id']})"
+        labels.append(label)
+    shown = ", ".join(labels[:15]) + (f" and {len(labels) - 15} more" if len(labels) > 15 else "")
+    await _confirm(
+        ctx,
+        f"Clear {len(labels)} task instance(s) of DAG '{dag_id}' run '{dag_run_id}' on "
+        f"MWAA environment '{environment_name}' so they run again: {shown}?",
+        confirm,
+    )
+    return await tools.clear_task_instances(
+        environment_name, dag_id, dag_run_id, task_ids, dry_run=False, **flags
+    )
 
 
 # Environment Management Tools
@@ -235,10 +303,14 @@ async def update_environment(
     requirements_s3_path: Optional[str] = None,
     plugins_s3_path: Optional[str] = None,
     startup_script_s3_path: Optional[str] = None,
+    confirm: bool = False,
+    ctx: Context = CurrentContext(),
 ) -> EnvironmentArn:
     """Update an existing MWAA environment configuration.
 
-    Only provide the parameters you want to change.
+    Only provide the parameters you want to change. The user is asked to confirm first:
+    the environment goes into UPDATING while MWAA applies the change, and running tasks
+    can be interrupted.
 
     Args:
         name: Environment name
@@ -258,48 +330,64 @@ async def update_environment(
         requirements_s3_path: Path to requirements.txt
         plugins_s3_path: Path to plugins.zip
         startup_script_s3_path: Path to startup script
+        confirm: Only for clients that cannot show a confirmation prompt: pass true once
+            the user has agreed to this update. Ignored when the client can prompt.
 
     Returns:
         Dictionary containing the environment ARN
     """
-    max_workers_int = int(max_workers) if max_workers is not None else None
-    min_workers_int = int(min_workers) if min_workers is not None else None
-    schedulers_int = int(schedulers) if schedulers is not None else None
-
-    result = await tools.update_environment(
-        name=name,
-        dag_s3_path=dag_s3_path,
-        execution_role_arn=execution_role_arn,
-        network_configuration=network_configuration,
-        source_bucket_arn=source_bucket_arn,
-        airflow_version=airflow_version,
-        environment_class=environment_class,
-        max_workers=max_workers_int,
-        min_workers=min_workers_int,
-        schedulers=schedulers_int,
-        webserver_access_mode=webserver_access_mode,
-        weekly_maintenance_window_start=weekly_maintenance_window_start,
-        airflow_configuration_options=airflow_configuration_options,
-        logging_configuration=logging_configuration,
-        requirements_s3_path=requirements_s3_path,
-        plugins_s3_path=plugins_s3_path,
-        startup_script_s3_path=startup_script_s3_path,
+    changes = {
+        "dag_s3_path": dag_s3_path,
+        "execution_role_arn": execution_role_arn,
+        "network_configuration": network_configuration,
+        "source_bucket_arn": source_bucket_arn,
+        "airflow_version": airflow_version,
+        "environment_class": environment_class,
+        "max_workers": int(max_workers) if max_workers is not None else None,
+        "min_workers": int(min_workers) if min_workers is not None else None,
+        "schedulers": int(schedulers) if schedulers is not None else None,
+        "webserver_access_mode": webserver_access_mode,
+        "weekly_maintenance_window_start": weekly_maintenance_window_start,
+        "airflow_configuration_options": airflow_configuration_options,
+        "logging_configuration": logging_configuration,
+        "requirements_s3_path": requirements_s3_path,
+        "plugins_s3_path": plugins_s3_path,
+        "startup_script_s3_path": startup_script_s3_path,
+    }
+    changes = {k: v for k, v in changes.items() if v is not None}
+    if not changes:
+        raise ToolError("Nothing to update: pass at least one setting to change.")
+    await _confirm(
+        ctx,
+        f"Update MWAA environment '{name}' in {tools.region} ({', '.join(changes)})? "
+        "It goes into UPDATING while MWAA applies this, and running tasks can be interrupted.",
+        confirm,
     )
+    result = await tools.update_environment(name=name, **changes)
     return _ok(EnvironmentArn, result)
 
 
 @_tool("delete_environment", "Delete MWAA environment", read_only=False, destructive=True)
 async def delete_environment(
     name: str,
+    confirm: bool = False,
+    ctx: Context = CurrentContext(),
 ) -> Message:
-    """Delete an MWAA environment.
+    """Delete an MWAA environment. The user is asked to confirm first.
 
     Args:
         name: The name of the environment to delete
+        confirm: Only for clients that cannot show a confirmation prompt: pass true once
+            the user has agreed to the deletion. Ignored when the client can prompt.
 
     Returns:
         Dictionary with deletion confirmation
     """
+    await _confirm(
+        ctx,
+        f"Delete MWAA environment '{name}' in {tools.region}? This cannot be undone.",
+        confirm,
+    )
     return _ok(Message, await tools.delete_environment(name))
 
 
@@ -447,11 +535,14 @@ async def clear_task_instances(
     only_failed: bool = True,
     reset_dag_runs: bool = True,
     dry_run: bool = True,
+    confirm: bool = False,
+    ctx: Context = CurrentContext(),
 ) -> AirflowResponse:
     """Clear task instances in a DAG run so they re-run (the Airflow UI "Clear" action).
 
     Defaults to ``dry_run=True``, which only lists the task instances that would be
-    cleared. Call again with ``dry_run=False`` to apply. Requires MWAA_MCP_READONLY=false.
+    cleared. Call again with ``dry_run=False`` to apply; the user is then shown what will
+    be cleared and asked to confirm. Requires MWAA_MCP_READONLY=false.
 
     Args:
         environment_name: Name of the MWAA environment
@@ -465,22 +556,27 @@ async def clear_task_instances(
         only_failed: Only clear task instances in failed or upstream_failed state
         reset_dag_runs: Set the DAG run back to running
         dry_run: If true (default), return the affected task instances without clearing
+        confirm: Only for clients that cannot show a confirmation prompt: pass true once
+            the user has agreed to clear these task instances. Ignored when the client can
+            prompt.
 
     Returns:
         Dictionary containing the cleared (or, for a dry run, affected) task instances
     """
-    result = await tools.clear_task_instances(
+    result = await _clear(
+        ctx,
+        confirm,
         environment_name,
         dag_id,
         dag_run_id,
         task_ids,
+        dry_run=dry_run,
         include_downstream=include_downstream,
         include_upstream=include_upstream,
         include_future=include_future,
         include_past=include_past,
         only_failed=only_failed,
         reset_dag_runs=reset_dag_runs,
-        dry_run=dry_run,
     )
     return _ok(AirflowResponse, result)
 
