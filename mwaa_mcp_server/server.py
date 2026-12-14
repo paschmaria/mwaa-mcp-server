@@ -442,9 +442,13 @@ async def update_environment(
     changes = {k: v for k, v in changes.items() if v is not None}
     if not changes:
         raise ToolError("Nothing to update: pass at least one setting to change.")
+    shown = []
+    for key, value in changes.items():
+        text = json.dumps(value, default=str)
+        shown.append(f"{key}={text if len(text) <= 120 else text[:117] + '...'}")
     await _confirm(
         ctx,
-        f"Update MWAA environment '{name}' in {tools.region} ({', '.join(changes)})? "
+        f"Update MWAA environment '{name}' in {tools.region}: {'; '.join(shown)}? "
         "It goes into UPDATING while MWAA applies this, and running tasks can be interrupted.",
         confirm,
     )
@@ -799,6 +803,7 @@ async def get_task_logs(
     dag_run_id: str,
     task_id: str,
     task_try_number: Optional[int] = None,
+    map_index: Optional[int] = None,
 ) -> ToolResult:
     """Get logs for a specific task instance.
 
@@ -816,6 +821,7 @@ async def get_task_logs(
         dag_run_id: The DAG run ID
         task_id: The task ID
         task_try_number: Specific try number (optional)
+        map_index: Map index of a mapped task instance (optional)
 
     Returns:
         {summary, log_text (head+tail), resource_uri}
@@ -823,7 +829,7 @@ async def get_task_logs(
     task_try_number_int = int(task_try_number) if task_try_number is not None else None
 
     result = await tools.get_task_logs(
-        environment_name, dag_id, dag_run_id, task_id, task_try_number_int
+        environment_name, dag_id, dag_run_id, task_id, task_try_number_int, map_index=map_index
     )
     return _linked(_ok(TaskLog, result))
 
@@ -951,6 +957,7 @@ async def summarize_task_failure(
     task_id: str,
     task_try_number: Optional[int] = None,
     context_lines: Optional[int] = 4,
+    map_index: Optional[int] = None,
 ) -> ToolResult:
     """Extract just the failure-relevant lines from a task instance's log.
 
@@ -968,6 +975,7 @@ async def summarize_task_failure(
         task_id: The task ID
         task_try_number: Specific try number (default 1)
         context_lines: Lines of context before/after each match (default 4)
+        map_index: Map index of a mapped task instance (optional)
 
     Returns:
         ``{summary, headline, python_exceptions, python_tracebacks,
@@ -980,6 +988,7 @@ async def summarize_task_failure(
         task_id,
         int(task_try_number) if task_try_number is not None else None,
         int(context_lines) if context_lines is not None else 4,
+        map_index,
     )
     return _linked(_ok(FailureSummary, result))
 
@@ -1323,7 +1332,7 @@ async def get_import_errors(
 
 
 @mcp.resource(
-    "mwaa://logs/{environment_name}/{dag_id}/{dag_run_id}/{task_id}{?try_number}",
+    "mwaa://logs/{environment_name}/{dag_id}/{dag_run_id}/{task_id}{?try_number,map_index}",
     name="task_log_full",
     mime_type="text/plain",
 )
@@ -1333,11 +1342,18 @@ async def task_log_full(
     dag_run_id: str,
     task_id: str,
     try_number: Optional[str] = None,
+    map_index: Optional[str] = None,
 ) -> str:
     """Full task log body. Returned by get_task_logs as resource_uri."""
     try_num = int(try_number) if try_number else None
     result = await tools.get_task_logs(
-        environment_name, dag_id, dag_run_id, task_id, try_num, full=True
+        environment_name,
+        dag_id,
+        dag_run_id,
+        task_id,
+        try_num,
+        full=True,
+        map_index=int(map_index) if map_index else None,
     )
     if "error" in result:
         return f"Error fetching log: {result['error']}"

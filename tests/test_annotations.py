@@ -69,7 +69,7 @@ def _registered_names(readonly_env):
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.parametrize("readonly_env", [None, "true", "TRUE"])
+@pytest.mark.parametrize("readonly_env", [None, "true", "TRUE", "1", "yes", " true"])
 def test_read_only_by_default_registers_no_write_tools(readonly_env):
     result = _registered_names(readonly_env)
     assert set(EXPECTED_WRITES) <= set(result["writes"])
@@ -77,6 +77,7 @@ def test_read_only_by_default_registers_no_write_tools(readonly_env):
     assert "list_dag_runs" in result["names"]
 
 
-def test_writes_register_when_read_only_is_off():
-    result = _registered_names("false")
+@pytest.mark.parametrize("readonly_env", ["false", "0", "off", "No"])
+def test_writes_register_when_read_only_is_off(readonly_env):
+    result = _registered_names(readonly_env)
     assert set(result["writes"]) <= set(result["names"])

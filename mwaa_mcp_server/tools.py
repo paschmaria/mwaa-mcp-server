@@ -45,6 +45,7 @@ MIN_POLL_SECONDS = 5
 # Airflow's default [api] maximum_page_limit.
 API_PAGE_LIMIT = 100
 DIFF_INLINE_LINES = 200
+TASK_BASELINE_RUNS = 10
 
 
 def _parse_time(value: Any) -> Optional[datetime]:
@@ -238,7 +239,8 @@ class MWAATools:
     def __init__(self) -> None:
         """Initialize MWAA tools with AWS clients."""
         self.region = os.getenv("AWS_REGION", "us-east-1")
-        self.readonly = os.getenv("MWAA_MCP_READONLY", "true").lower() == "true"
+        readonly = os.getenv("MWAA_MCP_READONLY", "true").strip().lower()
+        self.readonly = readonly not in ("false", "0", "no", "off")
 
         self.mwaa_client = boto3.client("mwaa", region_name=self.region)
 
@@ -783,6 +785,7 @@ class MWAATools:
         task_id: str,
         task_try_number: Optional[int] = None,
         full: bool = False,
+        map_index: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Get task logs via Airflow API.
 
@@ -796,7 +799,9 @@ class MWAATools:
         endpoint = (
             f"/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/logs/{task_try_number}"
         )
-        raw = self._invoke_airflow_api(environment_name, "GET", endpoint)
+        mapped = map_index is not None and map_index >= 0
+        extra = {"params": {"map_index": map_index}} if mapped else {}
+        raw = self._invoke_airflow_api(environment_name, "GET", endpoint, **extra)
         if "error" in raw:
             return raw
 
@@ -811,11 +816,12 @@ class MWAATools:
                 "dag_run_id": dag_run_id,
                 "task_id": task_id,
                 "task_try_number": task_try_number,
+                **({"map_index": map_index} if mapped else {}),
                 **meta,
             },
             "log_text": body,
             "resource_uri": encode_log_resource_uri(
-                environment_name, dag_id, dag_run_id, task_id, task_try_number
+                environment_name, dag_id, dag_run_id, task_id, task_try_number, map_index
             ),
         }
 
@@ -1079,6 +1085,7 @@ class MWAATools:
         task_id: str,
         task_try_number: Optional[int] = None,
         context_lines: int = 4,
+        map_index: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Fetch a task's log and return the lines that explain the failure.
 
@@ -1099,7 +1106,13 @@ class MWAATools:
             }
         """
         log_resp = await self.get_task_logs(
-            environment_name, dag_id, dag_run_id, task_id, task_try_number, full=True
+            environment_name,
+            dag_id,
+            dag_run_id,
+            task_id,
+            task_try_number,
+            full=True,
+            map_index=map_index,
         )
         if "error" in log_resp:
             return log_resp
@@ -1116,7 +1129,7 @@ class MWAATools:
             },
             **summary.to_dict(),
             "resource_uri": encode_log_resource_uri(
-                environment_name, dag_id, dag_run_id, task_id, task_try_number
+                environment_name, dag_id, dag_run_id, task_id, task_try_number, map_index
             ),
         }
 
@@ -1256,7 +1269,7 @@ class MWAATools:
         path: str,
         key: str,
         params: Optional[Dict[str, Any]] = None,
-        max_items: int = 1000,
+        max_items: int = 5000,
         progress: Optional[Progress] = None,
     ) -> Dict[str, Any]:
         """Page through an Airflow list endpoint with limit/offset, up to ``max_items``."""
@@ -1272,10 +1285,14 @@ class MWAATools:
             page = body.get(key) or []
             total = body.get("total_entries", total)
             items.extend(page)
-            await _report(progress, len(items), total, f"Fetched {len(items)} {key}")
-            if len(page) < limit or (total is not None and len(items) >= total):
+            wanted = max_items if total is None else min(total, max_items)
+            await _report(progress, len(items), wanted, f"Fetched {len(items)} {key}")
+            if not page or len(items) >= (total if total is not None else max_items):
                 break
-        return {key: items, "total_entries": total}
+            if total is None and len(page) < limit:
+                break
+        truncated = total is not None and len(items) < total
+        return {key: items, "total_entries": total, "truncated": truncated}
 
     async def _run_task_instances(
         self, environment_name: str, dag_id: str, dag_run_id: str
@@ -1296,15 +1313,23 @@ class MWAATools:
     ) -> Dict[str, Any]:
         task_id = str(ti.get("task_id"))
         try_number = int(ti.get("try_number") or 1)
+        map_index = ti.get("map_index")
         summary = await self.summarize_task_failure(
-            environment_name, dag_id, dag_run_id, task_id, try_number, context_lines
+            environment_name, dag_id, dag_run_id, task_id, try_number, context_lines, map_index
         )
-        if "error" in summary and try_number > 1:
+        if try_number > 1 and ("error" in summary or not summary.get("headline")):
             # Some Airflow 2 releases report the next try's number for a finished task.
-            try_number -= 1
-            summary = await self.summarize_task_failure(
-                environment_name, dag_id, dag_run_id, task_id, try_number, context_lines
+            earlier = await self.summarize_task_failure(
+                environment_name,
+                dag_id,
+                dag_run_id,
+                task_id,
+                try_number - 1,
+                context_lines,
+                map_index,
             )
+            if "error" not in earlier and earlier.get("headline"):
+                try_number, summary = try_number - 1, earlier
         finding: Dict[str, Any] = {
             "task_id": task_id,
             "map_index": ti.get("map_index"),
@@ -1314,7 +1339,7 @@ class MWAATools:
             "end_date": ti.get("end_date"),
             "duration": ti.get("duration"),
             "log_resource_uri": encode_log_resource_uri(
-                environment_name, dag_id, dag_run_id, task_id, try_number
+                environment_name, dag_id, dag_run_id, task_id, try_number, map_index
             ),
         }
         if "error" in summary:
@@ -1380,6 +1405,11 @@ class MWAATools:
             )
         if unread:
             steps.append(f"{len(unread)} more failed task(s) were not read; raise max_tasks.")
+        if fetched["truncated"]:
+            steps.append(
+                f"Only {len(tis)} of {fetched['total_entries']} task instances were read; "
+                "the counts above are incomplete."
+            )
         if failed:
             steps.append("dag_changes shows whether the DAG changed since an earlier run.")
             steps.append(
@@ -1409,6 +1439,11 @@ class MWAATools:
         fetched = await self._run_task_instances(environment_name, dag_id, dag_run_id)
         if "error" in fetched:
             return fetched
+        if fetched["truncated"]:
+            return {
+                "error": f"The run has {fetched['total_entries']} task instances, more than "
+                f"{len(fetched['task_instances'])} can be read; clear its failed tasks by task_id."
+            }
         failed = {
             str(ti.get("task_id"))
             for ti in fetched["task_instances"]
@@ -1435,7 +1470,6 @@ class MWAATools:
             "dag_runs",
             params={"state": ["success"], "order_by": "-start_date"},
             max_items=recent_runs + baseline_runs,
-            progress=progress,
         )
         if "error" in fetched:
             return fetched
@@ -1471,18 +1505,25 @@ class MWAATools:
         if not (regressed and compare_tasks):
             return result
 
+        task_baseline = baseline[:TASK_BASELINE_RUNS]
+        steps = len(task_baseline) + len(regressed)
         by_task: Dict[str, List[float]] = {}
-        for done, (run, _) in enumerate(baseline):
-            await _report(progress, done, len(baseline), "Reading baseline task durations")
+        for done, (run, _) in enumerate(task_baseline):
+            await _report(progress, done, steps, "Reading baseline task durations")
             tis = await self._run_task_instances(environment_name, dag_id, run["dag_run_id"])
-            for ti in tis.get("task_instances", []):
+            if "error" in tis:
+                return tis
+            for ti in tis["task_instances"]:
                 if isinstance(ti.get("duration"), (int, float)):
                     by_task.setdefault(str(ti["task_id"]), []).append(float(ti["duration"]))
         task_medians = {t: statistics.median(ds) for t, ds in by_task.items()}
-        for entry in regressed:
+        for done, entry in enumerate(regressed, start=len(task_baseline)):
+            await _report(progress, done, steps, f"Reading {entry['dag_run_id']}")
             tis = await self._run_task_instances(environment_name, dag_id, entry["dag_run_id"])
+            if "error" in tis:
+                return tis
             slower = []
-            for ti in tis.get("task_instances", []):
+            for ti in tis["task_instances"]:
                 base = task_medians.get(str(ti.get("task_id")))
                 if base is not None and isinstance(ti.get("duration"), (int, float)):
                     slower.append(
@@ -1537,9 +1578,12 @@ class MWAATools:
             return listed
         if "error" in listed:
             notes.append(
-                "This Airflow has no DAG versions API (added in Airflow 3.0), so earlier "
-                "source is not available; comparing the tasks of two runs instead."
+                "No DAG versions were found: this Airflow has no versions API (added in "
+                "Airflow 3.0) or does not know the DAG, so earlier source is not available; "
+                "comparing the tasks of two runs instead."
             )
+            if from_version is not None or to_version is not None:
+                notes.append("from_version and to_version were ignored.")
         else:
             result["versions_supported"] = True
             versions = (listed.get("RestApiResponse") or {}).get("dag_versions") or []
@@ -1547,8 +1591,14 @@ class MWAATools:
             if runs:
                 from_version = from_version or _run_version(runs["before"])
                 to_version = to_version or _run_version(runs["after"])
-            to_version = to_version or (latest[0] if latest else None)
-            from_version = from_version or (latest[1] if len(latest) > 1 else None)
+            if to_version is None and from_version is None:
+                to_version = latest[0] if latest else None
+                from_version = latest[1] if len(latest) > 1 else None
+            elif from_version is None:
+                # Version numbers count up from 1 for each DAG.
+                from_version = to_version - 1 if to_version and to_version > 1 else None
+            elif to_version is None:
+                to_version = latest[0] if latest else None
             if from_version is None or to_version is None:
                 notes.append("The DAG has only one version, so there is no earlier source.")
             elif from_version == to_version:
@@ -1563,6 +1613,8 @@ class MWAATools:
                     meta = self._invoke_airflow_api(
                         environment_name, "GET", f"/dags/{dag_id}/dagVersions/{number}"
                     )
+                    if "error" in meta:
+                        notes.append(f"Version {number} could not be read: {meta['error']}")
                     result[side]["version"] = meta.get("RestApiResponse") or {
                         "version_number": number
                     }

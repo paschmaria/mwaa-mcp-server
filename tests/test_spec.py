@@ -43,7 +43,7 @@ def test_tools_list_order_is_the_same_every_time():
 
 
 @pytest.mark.asyncio
-async def test_trace_context_in_meta_parents_the_server_span(monkeypatch):
+async def test_trace_context_in_meta_is_extracted_for_the_server_span(monkeypatch):
     seen = []
     extract = telemetry.extract_trace_context
 

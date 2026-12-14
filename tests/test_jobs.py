@@ -396,3 +396,87 @@ async def test_list_results_link_to_follow_up_resources(airflow):
     links = [str(c.uri) for c in result.content if c.type == "resource_link"]
     assert links == [result.structured_content["pagination"]["next_resource_uri"]]
     assert json.loads(result.content[0].text) == result.structured_content
+
+
+@pytest.mark.asyncio
+async def test_diagnose_reads_a_mapped_task_log_by_map_index(airflow):
+    fake = airflow(
+        {
+            ("GET", RUN_PATH): {"dag_run_id": "r1", "state": "failed"},
+            ("GET", TIS_PATH): _tis(("load", "failed", {"map_index": 2})),
+            ("GET", f"{TIS_PATH}/load/logs/1"): {"content": TRACEBACK},
+        }
+    )
+    result = await server.tools.diagnose_dag_run("env", "etl", "r1")
+    (finding,) = result["failed_tasks"]
+    assert "log_error" not in finding and finding["headline"]
+    assert finding["log_resource_uri"].endswith("try_number=1&map_index=2")
+    log_calls = [c for c in fake.calls if c[1].endswith("/logs/1")]
+    assert log_calls and all(c[2] == {"map_index": ["2"]} for c in log_calls)
+
+
+@pytest.mark.asyncio
+async def test_diagnose_falls_back_to_the_previous_try_when_a_log_is_empty(airflow):
+    airflow(
+        {
+            ("GET", RUN_PATH): {"dag_run_id": "r1", "state": "failed"},
+            ("GET", TIS_PATH): _tis(("load", "failed", {"try_number": 2})),
+            ("GET", f"{TIS_PATH}/load/logs/2"): {"content": ""},
+            ("GET", f"{TIS_PATH}/load/logs/1"): {"content": TRACEBACK},
+        }
+    )
+    result = await server.tools.diagnose_dag_run("env", "etl", "r1")
+    assert result["failed_tasks"][0]["try_number"] == 1
+
+
+@pytest.mark.asyncio
+async def test_rerun_refuses_when_not_every_task_instance_was_read(airflow):
+    airflow({("GET", TIS_PATH): {"task_instances": [], "total_entries": 9000}})
+    result = await server.tools.failed_task_ids("env", "etl", "r1")
+    assert "9000 task instances" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_find_slow_runs_progress_only_increases(airflow):
+    runs = [_run(0, 30)] + [_run(i, 10) for i in range(1, 4)]
+    routes = {("GET", "/dags/etl/dagRuns"): {"dag_runs": runs, "total_entries": 500}}
+    for i in range(4):
+        routes[("GET", f"/dags/etl/dagRuns/r{i}/taskInstances")] = _tis(
+            ("t", "success", {"duration": 60.0})
+        )
+    airflow(routes)
+    seen = []
+
+    async def progress(done, total, message):
+        seen.append((done, total))
+
+    await server.tools.find_slow_runs("env", "etl", 1, 3, progress=progress)
+    assert seen == [(0, 4), (1, 4), (2, 4), (3, 4)]
+
+
+@pytest.mark.asyncio
+async def test_find_slow_runs_surfaces_task_instance_errors(airflow):
+    runs = [_run(0, 30), _run(1, 10)]
+    airflow({("GET", "/dags/etl/dagRuns"): {"dag_runs": runs, "total_entries": 2}})
+    result = await server.tools.find_slow_runs("env", "etl", 1, 1)
+    assert "error" in result
+
+
+@pytest.mark.asyncio
+async def test_dag_changes_with_one_version_named_diffs_the_right_way(airflow):
+    airflow(
+        {
+            ("GET", "/dags/etl/dagVersions"): {
+                "dag_versions": [{"version_number": 5}, {"version_number": 4}]
+            },
+            ("GET", "/dagSources/etl"): lambda q, _: {"content": q["version_number"][0]},
+            ("GET", "/dags/etl/dagVersions/2"): {"version_number": 2},
+            ("GET", "/dags/etl/dagVersions/3"): {"version_number": 3},
+        }
+    )
+    result = await server.tools.dag_changes("env", "etl", to_version=3)
+    assert (result["source_diff"]["from_version"], result["source_diff"]["to_version"]) == (2, 3)
+
+    result = await server.tools.dag_changes("env", "etl", from_version=4)
+    assert (result["source_diff"]["from_version"], result["source_diff"]["to_version"]) == (4, 5)
+    assert any("Version 4 could not be read" in n for n in result["notes"])

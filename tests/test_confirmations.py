@@ -81,7 +81,7 @@ async def test_update_names_the_changes_and_sends_only_them(mwaa):
     handler = answering("accept", True)
     result = await call("update_environment", {"name": "env-a", "max_workers": 5}, handler)
     assert result.isError is False
-    assert "env-a" in handler.asked[0] and "max_workers" in handler.asked[0]
+    assert "env-a" in handler.asked[0] and "max_workers=5" in handler.asked[0]
     mwaa.update_environment.assert_called_once_with(Name="env-a", MaxWorkers=5)
 
 
