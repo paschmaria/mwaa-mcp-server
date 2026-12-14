@@ -1,7 +1,7 @@
 """Tests for log_summary heuristics."""
 
-from awslabs.mwaa_mcp_server.log_summary import summarize_log
-from awslabs.mwaa_mcp_server.pagination import extract_log_text
+from mwaa_mcp_server.log_summary import summarize_log
+from mwaa_mcp_server.pagination import extract_log_text
 
 
 PY_EXC_LOG = """

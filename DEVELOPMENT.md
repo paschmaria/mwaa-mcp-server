@@ -9,32 +9,24 @@
 ## Setup
 
 ```bash
-cd src/mwaa-mcp-server
-uv venv && uv sync --all-groups
+git clone https://github.com/paschmaria/mwaa-mcp-server.git
+cd mwaa-mcp-server
+uv sync --frozen --group dev
 ```
 
 ## Running Tests
 
 ```bash
 # Run all tests with coverage
-uv run --frozen pytest --cov --cov-branch --cov-report=term-missing
+uv run --frozen pytest --cov=mwaa_mcp_server --cov-branch --cov-report=term-missing
 
 # Run specific test file
 uv run --frozen pytest tests/test_server.py -v
-
-# Run integration tests only
-uv run --frozen pytest tests/integ_test_server.py -v
 ```
 
 ## Code Quality
 
 ```bash
-# Install pre-commit hooks
-pre-commit install
-
-# Run all checks
-pre-commit run --all-files
-
 # Type checking
 uv run --frozen pyright
 
@@ -54,3 +46,14 @@ uv run --frozen mwaa-mcp-server
 # With environment variables
 AWS_REGION=us-east-1 AWS_PROFILE=default uv run --frozen mwaa-mcp-server
 ```
+
+## Releasing
+
+1. Bump `version` in `pyproject.toml`, `__version__` in `mwaa_mcp_server/__init__.py`, and both
+   `version` fields plus the OCI image tag in `server.json`.
+2. Move the `Unreleased` entries in `CHANGELOG.md` under the new version.
+3. Merge to `main`, then tag and push: `git tag v0.3.0 && git push origin v0.3.0`.
+
+The `Release` workflow checks that the tag matches all of those versions, then publishes the
+package to PyPI, the image to `ghcr.io/paschmaria/mwaa-mcp-server`, and `server.json` to the
+MCP Registry.

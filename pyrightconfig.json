@@ -1,6 +1,6 @@
 {
     "exclude": ["tests"],
-    "include": ["awslabs"],
+    "include": ["mwaa_mcp_server"],
     "typeCheckingMode": "basic",
     "reportAttributeAccessIssue": false,
     "reportMissingImports": true,

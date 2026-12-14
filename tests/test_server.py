@@ -6,13 +6,13 @@ import pytest
 from botocore.exceptions import ClientError
 from unittest.mock import Mock, patch
 
-from awslabs.mwaa_mcp_server.tools import MWAATools
+from mwaa_mcp_server.tools import MWAATools
 
 
 @pytest.fixture
 def mock_boto_client():
     """Mock boto3 MWAA client."""
-    with patch("awslabs.mwaa_mcp_server.tools.boto3") as mock_boto:
+    with patch("mwaa_mcp_server.tools.boto3") as mock_boto:
         mock_client = Mock()
         mock_boto.client.return_value = mock_client
         yield mock_client
@@ -448,7 +448,7 @@ class TestListRecentFailures:
             def now(cls, tz=None):
                 return _dt.datetime(2026, 5, 27, 12, 0, 0, tzinfo=tz)
 
-        with patch("awslabs.mwaa_mcp_server.tools.datetime", _FixedDT):
+        with patch("mwaa_mcp_server.tools.datetime", _FixedDT):
             result = await mwaa_tools.list_recent_failures(
                 environment_name="test-env",
                 days=3,  # cutoff = 2026-05-24T12:00:00Z
@@ -498,7 +498,7 @@ class TestListRecentFailures:
             def now(cls, tz=None):
                 return _dt.datetime(2026, 5, 27, 12, 0, 0, tzinfo=tz)
 
-        with patch("awslabs.mwaa_mcp_server.tools.datetime", _FixedDT):
+        with patch("mwaa_mcp_server.tools.datetime", _FixedDT):
             result = await mwaa_tools.list_recent_failures(
                 environment_name="test-env",
                 dag_id="my_dag",
@@ -557,7 +557,7 @@ class TestGetDagRunHeatmap:
             def now(cls, tz=None):
                 return _dt.datetime(2026, 5, 27, 12, 0, 0, tzinfo=tz)
 
-        with patch("awslabs.mwaa_mcp_server.tools.datetime", _FixedDT):
+        with patch("mwaa_mcp_server.tools.datetime", _FixedDT):
             result = await mwaa_tools.get_dag_run_heatmap(
                 "test-env", "my_dag", days=3
             )
@@ -601,7 +601,7 @@ class TestGetDagRunHeatmap:
             def now(cls, tz=None):
                 return _dt.datetime(2026, 5, 27, 12, 0, 0, tzinfo=tz)
 
-        with patch("awslabs.mwaa_mcp_server.tools.datetime", _FixedDT):
+        with patch("mwaa_mcp_server.tools.datetime", _FixedDT):
             result = await mwaa_tools.get_dag_run_heatmap(
                 "test-env", "my_dag", days=3
             )

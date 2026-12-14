@@ -1,27 +1,36 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "awslabs.mwaa-mcp-server"
-version = "0.2.0"
-description = "AWS MWAA MCP Server for managing Amazon Managed Workflows for Apache Airflow environments and Airflow operations"
+name = "mwaa-mcp-server"
+version = "0.3.0"
+description = "MCP server for Amazon MWAA: Airflow DAGs, runs, task logs, failure summaries and environments"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [
-    { name = "Amazon Web Services", email = "aws-mcp-servers@amazon.com" },
+    { name = "Paschal Onuorah", email = "onuorahpaschal@gmail.com" },
 ]
+keywords = ["mcp", "airflow", "mwaa", "aws", "agents"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
+    "Intended Audience :: System Administrators",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: System :: Monitoring",
+    "Topic :: System :: Systems Administration",
 ]
 dependencies = [
-    "fastmcp>=3.0.0",
+    "fastmcp>=3.0.0,<4",
     "boto3>=1.34.0",
     "pydantic>=2.0.0",
 ]
@@ -38,18 +47,17 @@ dev = [
     "ruff>=0.11.11",
 ]
 
-hosted = ["mcp-proxy-for-aws>=1.1.1"]
-
 [project.urls]
-Homepage = "https://github.com/awslabs/mcp"
-Documentation = "https://awslabs.github.io/mcp/servers/mwaa-mcp-server/"
-Issues = "https://github.com/awslabs/mcp/issues"
+Homepage = "https://github.com/paschmaria/mwaa-mcp-server"
+Repository = "https://github.com/paschmaria/mwaa-mcp-server"
+Issues = "https://github.com/paschmaria/mwaa-mcp-server/issues"
+Changelog = "https://github.com/paschmaria/mwaa-mcp-server/blob/main/CHANGELOG.md"
 
 [project.scripts]
-mwaa-mcp-server = "awslabs.mwaa_mcp_server.main:main"
+mwaa-mcp-server = "mwaa_mcp_server.main:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["awslabs"]
+packages = ["mwaa_mcp_server"]
 
 [tool.black]
 line-length = 100

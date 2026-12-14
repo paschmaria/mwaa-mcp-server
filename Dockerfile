@@ -1,63 +1,37 @@
-# Build stage
 FROM public.ecr.aws/docker/library/python:3.12-alpine AS builder
 
-# Install build dependencies
-RUN apk add --no-cache \
-    gcc \
-    musl-dev \
-    libffi-dev \
-    openssl-dev \
-    python3-dev \
-    cargo
+COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /usr/local/bin/uv
 
-# Install uv for faster dependency installation
-ADD --chmod=755 https://astral.sh/uv/install.sh /install.sh
-RUN /install.sh && rm /install.sh
-
-# Create app directory
 WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 
-# Copy dependency files
-COPY pyproject.toml ./
+COPY pyproject.toml uv.lock README.md LICENSE NOTICE ./
+RUN uv sync --frozen --no-dev --no-install-project
 
-# Create virtual environment and install dependencies
-RUN /root/.cargo/bin/uv venv .venv && \
-    /root/.cargo/bin/uv pip install --python .venv/bin/python .
+COPY mwaa_mcp_server ./mwaa_mcp_server
+RUN uv sync --frozen --no-dev --no-editable
 
-# Final stage
 FROM public.ecr.aws/docker/library/python:3.12-alpine
 
-# Install runtime dependencies
-RUN apk add --no-cache \
-    ca-certificates \
-    && update-ca-certificates
+LABEL io.modelcontextprotocol.server.name="io.github.paschmaria/mwaa-mcp-server" \
+      org.opencontainers.image.source="https://github.com/paschmaria/mwaa-mcp-server" \
+      org.opencontainers.image.licenses="Apache-2.0"
 
-# Create non-root user
-RUN addgroup -S app && \
-    adduser -S app -G app -h /app
+RUN apk add --no-cache ca-certificates && \
+    addgroup -S app && \
+    adduser -S app -G app -h /home/app
 
-# Copy virtual environment from builder
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
+COPY --chmod=755 docker-healthcheck.sh /usr/local/bin/docker-healthcheck.sh
 
-# Copy application code
-COPY --chown=app:app awslabs /app/awslabs
-COPY --chown=app:app docker-healthcheck.sh /usr/local/bin/docker-healthcheck.sh
-
-# Make healthcheck executable
-RUN chmod +x /usr/local/bin/docker-healthcheck.sh
-
-# Set environment
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-# Switch to non-root user
 USER app
-WORKDIR /app
+WORKDIR /home/app
 
-# Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD ["/usr/local/bin/docker-healthcheck.sh"]
 
-# Run the server
-ENTRYPOINT ["python", "-m", "awslabs.mwaa_mcp_server"]
+ENTRYPOINT ["mwaa-mcp-server"]
