@@ -34,6 +34,10 @@ This MCP server provides comprehensive tools for managing MWAA environments and 
 - **Tool annotations** - Every tool carries a title and `readOnlyHint`, `destructiveHint`,
   `idempotentHint` and `openWorldHint`, so clients can tell reads from writes and decide
   what needs approval.
+- **Structured output** - Tools declare an `outputSchema` and return `structuredContent`,
+  with the same JSON in a text block for clients that read text only. Field names are the
+  ones the tools returned before. A failed MWAA or Airflow call comes back as a tool error
+  (`isError: true`) whose text is the error payload, including Airflow's status code and body.
 
 ### Read-only mode
 

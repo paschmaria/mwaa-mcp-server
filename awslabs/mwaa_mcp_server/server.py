@@ -3,12 +3,30 @@
 import json
 import logging
 import os
-from typing import Any, Callable, Dict, List, Optional, Set, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Set, Type, TypeVar
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.apps import AppConfig, ResourceCSP
 from mcp.types import ToolAnnotations
+from pydantic import BaseModel
 
+from .models import (
+    AirflowResponse,
+    CliTokenResult,
+    DagGraph,
+    DagRunPage,
+    EnvironmentArn,
+    EnvironmentDetail,
+    EnvironmentList,
+    FailureSummary,
+    Message,
+    RecentFailures,
+    RunHeatmap,
+    TaskInstancePage,
+    TaskLog,
+    WebLoginTokenResult,
+)
 from .pagination import DEFAULT_PAGE_SIZE
 from .tools import MWAATools
 from .prompts import AIRFLOW_BEST_PRACTICES, DAG_DESIGN_GUIDANCE
@@ -29,6 +47,7 @@ _UI_CSP = ResourceCSP(
 )
 
 F = TypeVar("F", bound=Callable[..., Any])
+M = TypeVar("M", bound=BaseModel)
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -78,11 +97,18 @@ def _tool(
     return decorator
 
 
+def _ok(model: Type[M], result: Dict[str, Any]) -> M:
+    """Return the typed result, or fail the call with the error payload as its text."""
+    if "error" in result:
+        raise ToolError(json.dumps(result, default=str))
+    return model.model_validate(result)
+
+
 # Environment Management Tools
 @_tool("list_environments", "List MWAA environments")
 async def list_environments(
     max_results: Optional[int] = None,
-) -> Dict[str, Any]:
+) -> EnvironmentList:
     """List all MWAA environments in the current AWS account and region.
 
     Args:
@@ -92,13 +118,13 @@ async def list_environments(
         Dictionary containing list of environment names and metadata
     """
     max_results_int = int(max_results) if max_results is not None else None
-    return await tools.list_environments(max_results_int)
+    return _ok(EnvironmentList, await tools.list_environments(max_results_int))
 
 
 @_tool("get_environment", "Get MWAA environment")
 async def get_environment(
     name: str,
-) -> Dict[str, Any]:
+) -> EnvironmentDetail:
     """Get detailed information about a specific MWAA environment.
 
     Args:
@@ -108,7 +134,7 @@ async def get_environment(
         Dictionary containing environment details including configuration,
         status, endpoints, and other metadata
     """
-    return await tools.get_environment(name)
+    return _ok(EnvironmentDetail, await tools.get_environment(name))
 
 
 @_tool("create_environment", "Create MWAA environment", read_only=False, idempotent=False)
@@ -131,7 +157,7 @@ async def create_environment(
     requirements_s3_path: Optional[str] = None,
     plugins_s3_path: Optional[str] = None,
     startup_script_s3_path: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> EnvironmentArn:
     """Create a new MWAA environment.
 
     Args:
@@ -161,7 +187,7 @@ async def create_environment(
     min_workers_int = int(min_workers) if min_workers is not None else None
     schedulers_int = int(schedulers) if schedulers is not None else None
 
-    return await tools.create_environment(
+    result = await tools.create_environment(
         name=name,
         dag_s3_path=dag_s3_path,
         execution_role_arn=execution_role_arn,
@@ -181,6 +207,7 @@ async def create_environment(
         plugins_s3_path=plugins_s3_path,
         startup_script_s3_path=startup_script_s3_path,
     )
+    return _ok(EnvironmentArn, result)
 
 
 @_tool(
@@ -208,7 +235,7 @@ async def update_environment(
     requirements_s3_path: Optional[str] = None,
     plugins_s3_path: Optional[str] = None,
     startup_script_s3_path: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> EnvironmentArn:
     """Update an existing MWAA environment configuration.
 
     Only provide the parameters you want to change.
@@ -239,7 +266,7 @@ async def update_environment(
     min_workers_int = int(min_workers) if min_workers is not None else None
     schedulers_int = int(schedulers) if schedulers is not None else None
 
-    return await tools.update_environment(
+    result = await tools.update_environment(
         name=name,
         dag_s3_path=dag_s3_path,
         execution_role_arn=execution_role_arn,
@@ -258,12 +285,13 @@ async def update_environment(
         plugins_s3_path=plugins_s3_path,
         startup_script_s3_path=startup_script_s3_path,
     )
+    return _ok(EnvironmentArn, result)
 
 
 @_tool("delete_environment", "Delete MWAA environment", read_only=False, destructive=True)
 async def delete_environment(
     name: str,
-) -> Dict[str, Any]:
+) -> Message:
     """Delete an MWAA environment.
 
     Args:
@@ -272,13 +300,13 @@ async def delete_environment(
     Returns:
         Dictionary with deletion confirmation
     """
-    return await tools.delete_environment(name)
+    return _ok(Message, await tools.delete_environment(name))
 
 
 @_tool("create_cli_token", "Create Airflow CLI token", read_only=False, idempotent=False)
 async def create_cli_token(
     name: str,
-) -> Dict[str, Any]:
+) -> CliTokenResult:
     """Create a CLI token for executing Airflow CLI commands.
 
     Args:
@@ -287,7 +315,7 @@ async def create_cli_token(
     Returns:
         Dictionary containing the CLI token and webserver hostname
     """
-    return await tools.create_cli_token(name)
+    return _ok(CliTokenResult, await tools.create_cli_token(name))
 
 
 @_tool(
@@ -298,7 +326,7 @@ async def create_cli_token(
 )
 async def create_web_login_token(
     name: str,
-) -> Dict[str, Any]:
+) -> WebLoginTokenResult:
     """Create a web login token for accessing the Airflow UI.
 
     Args:
@@ -307,7 +335,7 @@ async def create_web_login_token(
     Returns:
         Dictionary containing the web token, webserver hostname, and IAM identity
     """
-    return await tools.create_web_login_token(name)
+    return _ok(WebLoginTokenResult, await tools.create_web_login_token(name))
 
 
 # Airflow API Tools
@@ -319,7 +347,7 @@ async def list_dags(
     tags: Optional[List[str]] = None,
     dag_id_pattern: Optional[str] = None,
     only_active: Optional[bool] = True,
-) -> Dict[str, Any]:
+) -> AirflowResponse:
     """List all DAGs in an MWAA environment.
 
     Args:
@@ -336,16 +364,17 @@ async def list_dags(
     limit_int = int(limit) if limit is not None else 100
     offset_int = int(offset) if offset is not None else 0
 
-    return await tools.list_dags(
+    result = await tools.list_dags(
         environment_name, limit_int, offset_int, tags, dag_id_pattern, only_active
     )
+    return _ok(AirflowResponse, result)
 
 
 @_tool("get_dag", "Get DAG")
 async def get_dag(
     environment_name: str,
     dag_id: str,
-) -> Dict[str, Any]:
+) -> AirflowResponse:
     """Get details about a specific DAG.
 
     Args:
@@ -355,14 +384,14 @@ async def get_dag(
     Returns:
         Dictionary containing DAG details including schedule, tags, and state
     """
-    return await tools.get_dag(environment_name, dag_id)
+    return _ok(AirflowResponse, await tools.get_dag(environment_name, dag_id))
 
 
 @_tool("get_dag_source", "Get DAG source")
 async def get_dag_source(
     environment_name: str,
     dag_id: str,
-) -> Dict[str, Any]:
+) -> AirflowResponse:
     """Get the source code of a DAG.
 
     Args:
@@ -372,7 +401,7 @@ async def get_dag_source(
     Returns:
         Dictionary containing the DAG source code
     """
-    return await tools.get_dag_source(environment_name, dag_id)
+    return _ok(AirflowResponse, await tools.get_dag_source(environment_name, dag_id))
 
 
 @_tool("trigger_dag_run", "Trigger DAG run", read_only=False, idempotent=False)
@@ -382,7 +411,7 @@ async def trigger_dag_run(
     dag_run_id: Optional[str] = None,
     conf: Optional[Dict[str, Any]] = None,
     note: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> AirflowResponse:
     """Trigger a new DAG run.
 
     Args:
@@ -395,7 +424,8 @@ async def trigger_dag_run(
     Returns:
         Dictionary containing the created DAG run details
     """
-    return await tools.trigger_dag_run(environment_name, dag_id, dag_run_id, conf, note)
+    result = await tools.trigger_dag_run(environment_name, dag_id, dag_run_id, conf, note)
+    return _ok(AirflowResponse, result)
 
 
 @_tool(
@@ -417,7 +447,7 @@ async def clear_task_instances(
     only_failed: bool = True,
     reset_dag_runs: bool = True,
     dry_run: bool = True,
-) -> Dict[str, Any]:
+) -> AirflowResponse:
     """Clear task instances in a DAG run so they re-run (the Airflow UI "Clear" action).
 
     Defaults to ``dry_run=True``, which only lists the task instances that would be
@@ -439,7 +469,7 @@ async def clear_task_instances(
     Returns:
         Dictionary containing the cleared (or, for a dry run, affected) task instances
     """
-    return await tools.clear_task_instances(
+    result = await tools.clear_task_instances(
         environment_name,
         dag_id,
         dag_run_id,
@@ -452,6 +482,7 @@ async def clear_task_instances(
         reset_dag_runs=reset_dag_runs,
         dry_run=dry_run,
     )
+    return _ok(AirflowResponse, result)
 
 
 @_tool("get_dag_run", "Get DAG run")
@@ -459,7 +490,7 @@ async def get_dag_run(
     environment_name: str,
     dag_id: str,
     dag_run_id: str,
-) -> Dict[str, Any]:
+) -> AirflowResponse:
     """Get details about a specific DAG run.
 
     Args:
@@ -470,7 +501,7 @@ async def get_dag_run(
     Returns:
         Dictionary containing DAG run details including state and timing
     """
-    return await tools.get_dag_run(environment_name, dag_id, dag_run_id)
+    return _ok(AirflowResponse, await tools.get_dag_run(environment_name, dag_id, dag_run_id))
 
 
 @_tool("list_dag_runs", "List DAG runs")
@@ -484,7 +515,7 @@ async def list_dag_runs(
     order_by: Optional[str] = "-start_date",
     page: Optional[int] = 1,
     page_size: Optional[int] = DEFAULT_PAGE_SIZE,
-) -> Dict[str, Any]:
+) -> DagRunPage:
     """List DAG runs for a specific DAG, newest-first by default.
 
     Returns a paginated envelope (``summary``, ``dag_runs``, ``pagination``)
@@ -508,7 +539,7 @@ async def list_dag_runs(
     Returns:
         Envelope: {summary, dag_runs, pagination}
     """
-    return await tools.list_dag_runs(
+    result = await tools.list_dag_runs(
         environment_name,
         dag_id,
         int(limit) if limit is not None else 100,
@@ -519,6 +550,7 @@ async def list_dag_runs(
         page=int(page) if page else 1,
         page_size=int(page_size) if page_size else DEFAULT_PAGE_SIZE,
     )
+    return _ok(DagRunPage, result)
 
 
 @_tool("get_task_instance", "Get task instance")
@@ -527,7 +559,7 @@ async def get_task_instance(
     dag_id: str,
     dag_run_id: str,
     task_id: str,
-) -> Dict[str, Any]:
+) -> AirflowResponse:
     """Get details about a specific task instance.
 
     Args:
@@ -539,7 +571,8 @@ async def get_task_instance(
     Returns:
         Dictionary containing task instance details
     """
-    return await tools.get_task_instance(environment_name, dag_id, dag_run_id, task_id)
+    result = await tools.get_task_instance(environment_name, dag_id, dag_run_id, task_id)
+    return _ok(AirflowResponse, result)
 
 
 @_tool("get_task_logs", "Get task logs")
@@ -549,7 +582,7 @@ async def get_task_logs(
     dag_run_id: str,
     task_id: str,
     task_try_number: Optional[int] = None,
-) -> Dict[str, Any]:
+) -> TaskLog:
     """Get logs for a specific task instance.
 
     Returns the head and tail of the log inline (enough to spot a failure
@@ -572,16 +605,17 @@ async def get_task_logs(
     """
     task_try_number_int = int(task_try_number) if task_try_number is not None else None
 
-    return await tools.get_task_logs(
+    result = await tools.get_task_logs(
         environment_name, dag_id, dag_run_id, task_id, task_try_number_int
     )
+    return _ok(TaskLog, result)
 
 
 @_tool("get_dag_graph", "Get DAG graph", app=AppConfig(resource_uri=DAG_GRAPH_URI))
 async def get_dag_graph(
     environment_name: str,
     dag_id: str,
-) -> Dict[str, Any]:
+) -> DagGraph:
     """Return the task dependency graph of a DAG.
 
     Pulls Airflow's ``/dags/{dag_id}/tasks`` endpoint and constructs:
@@ -599,7 +633,7 @@ async def get_dag_graph(
     Returns:
         {summary, nodes, edges, mermaid}
     """
-    return await tools.get_dag_graph(environment_name, dag_id)
+    return _ok(DagGraph, await tools.get_dag_graph(environment_name, dag_id))
 
 
 @mcp.resource(
@@ -621,7 +655,7 @@ async def get_dag_run_heatmap(
     environment_name: str,
     dag_id: str,
     days: Optional[int] = 14,
-) -> Dict[str, Any]:
+) -> RunHeatmap:
     """Build a task × execution_date heatmap of run states for one DAG.
 
     Pulls the last ``days`` of task instances and groups by
@@ -637,9 +671,10 @@ async def get_dag_run_heatmap(
     Returns:
         {summary, task_ids, execution_dates, cells}
     """
-    return await tools.get_dag_run_heatmap(
+    result = await tools.get_dag_run_heatmap(
         environment_name, dag_id, int(days) if days is not None else 14
     )
+    return _ok(RunHeatmap, result)
 
 
 @mcp.resource(
@@ -660,7 +695,7 @@ async def list_recent_failures(
     days: Optional[int] = 7,
     limit: Optional[int] = 50,
     include_upstream_failed: Optional[bool] = True,
-) -> Dict[str, Any]:
+) -> RecentFailures:
     """List the most recent failures, newest-first.
 
     Two modes:
@@ -679,13 +714,14 @@ async def list_recent_failures(
     Returns:
         Same envelope as list_dag_runs / list_task_instances.
     """
-    return await tools.list_recent_failures(
+    result = await tools.list_recent_failures(
         environment_name=environment_name,
         dag_id=dag_id,
         days=int(days) if days is not None else 7,
         limit=int(limit) if limit is not None else 50,
         include_upstream_failed=bool(include_upstream_failed) if include_upstream_failed is not None else True,
     )
+    return _ok(RecentFailures, result)
 
 
 @_tool("summarize_task_failure", "Summarize task failure")
@@ -696,7 +732,7 @@ async def summarize_task_failure(
     task_id: str,
     task_try_number: Optional[int] = None,
     context_lines: Optional[int] = 4,
-) -> Dict[str, Any]:
+) -> FailureSummary:
     """Extract just the failure-relevant lines from a task instance's log.
 
     Replaces the "get_task_logs → grep for FAIL/Exception" pattern. Pulls the
@@ -718,7 +754,7 @@ async def summarize_task_failure(
         ``{summary, headline, python_exceptions, python_tracebacks,
         airflow_task_failures, non_zero_exits, total_lines, resource_uri}``
     """
-    return await tools.summarize_task_failure(
+    result = await tools.summarize_task_failure(
         environment_name,
         dag_id,
         dag_run_id,
@@ -726,6 +762,7 @@ async def summarize_task_failure(
         int(task_try_number) if task_try_number is not None else None,
         int(context_lines) if context_lines is not None else 4,
     )
+    return _ok(FailureSummary, result)
 
 
 @_tool("list_task_instances", "List task instances")
@@ -749,7 +786,7 @@ async def list_task_instances(
     offset: Optional[int] = 0,
     page: Optional[int] = 1,
     page_size: Optional[int] = DEFAULT_PAGE_SIZE,
-) -> Dict[str, Any]:
+) -> TaskInstancePage:
     """List task instances across DAGs with flexible time-based filtering.
 
     This is the key tool for finding what tasks were running during a specific time window.
@@ -794,7 +831,7 @@ async def list_task_instances(
     duration_gte_float = float(duration_gte) if duration_gte is not None else None
     duration_lte_float = float(duration_lte) if duration_lte is not None else None
 
-    return await tools.list_task_instances(
+    result = await tools.list_task_instances(
         environment_name=environment_name,
         dag_id=dag_id,
         dag_run_id=dag_run_id,
@@ -815,6 +852,7 @@ async def list_task_instances(
         page=int(page) if page else 1,
         page_size=int(page_size) if page_size else DEFAULT_PAGE_SIZE,
     )
+    return _ok(TaskInstancePage, result)
 
 
 @_tool("list_connections", "List Airflow connections")
@@ -822,7 +860,7 @@ async def list_connections(
     environment_name: str,
     limit: Optional[int] = 100,
     offset: Optional[int] = 0,
-) -> Dict[str, Any]:
+) -> AirflowResponse:
     """List all Airflow connections in the environment.
 
     Args:
@@ -836,7 +874,8 @@ async def list_connections(
     limit_int = int(limit) if limit is not None else 100
     offset_int = int(offset) if offset is not None else 0
 
-    return await tools.list_connections(environment_name, limit_int, offset_int)
+    result = await tools.list_connections(environment_name, limit_int, offset_int)
+    return _ok(AirflowResponse, result)
 
 
 @_tool("list_variables", "List Airflow variables")
@@ -844,7 +883,7 @@ async def list_variables(
     environment_name: str,
     limit: Optional[int] = 100,
     offset: Optional[int] = 0,
-) -> Dict[str, Any]:
+) -> AirflowResponse:
     """List all Airflow variables in the environment.
 
     Args:
@@ -858,7 +897,7 @@ async def list_variables(
     limit_int = int(limit) if limit is not None else 100
     offset_int = int(offset) if offset is not None else 0
 
-    return await tools.list_variables(environment_name, limit_int, offset_int)
+    return _ok(AirflowResponse, await tools.list_variables(environment_name, limit_int, offset_int))
 
 
 @_tool("get_import_errors", "Get DAG import errors")
@@ -866,7 +905,7 @@ async def get_import_errors(
     environment_name: str,
     limit: Optional[int] = 100,
     offset: Optional[int] = 0,
-) -> Dict[str, Any]:
+) -> AirflowResponse:
     """Get DAG import errors in the environment.
 
     Args:
@@ -880,7 +919,8 @@ async def get_import_errors(
     limit_int = int(limit) if limit is not None else 100
     offset_int = int(offset) if offset is not None else 0
 
-    return await tools.get_import_errors(environment_name, limit_int, offset_int)
+    result = await tools.get_import_errors(environment_name, limit_int, offset_int)
+    return _ok(AirflowResponse, result)
 
 
 # Resource handlers — follow-up URIs returned by list_* and get_task_logs.
