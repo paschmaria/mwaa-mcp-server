@@ -7,6 +7,7 @@ from starlette.testclient import TestClient
 
 from awslabs.mwaa_mcp_server import main as entry
 from awslabs.mwaa_mcp_server import server
+from awslabs.mwaa_mcp_server.http_auth import load_tokens
 
 TOKEN = "test-token"
 MCP_HEADERS = {
@@ -17,7 +18,7 @@ MCP_HEADERS = {
 
 @pytest.fixture
 def http_env(monkeypatch):
-    monkeypatch.setenv("MWAA_MCP_AUTH_TOKENS", f" other-token , {TOKEN} ")
+    monkeypatch.setenv("MWAA_MCP_AUTH_TOKENS", f" other-token , agent : {TOKEN} ")
     monkeypatch.delenv("MWAA_MCP_READONLY", raising=False)
     monkeypatch.setattr(server.tools, "readonly", False)
 
@@ -96,3 +97,41 @@ def test_mcp_lists_only_read_tools_with_a_valid_token(client):
     assert '"name":"list_dag_runs"' in response.text.replace(" ", "")
     for name in entry.HTTP_DISABLED_TOOLS:
         assert f'"name":"{name}"' not in response.text.replace(" ", "")
+
+
+def test_load_tokens_names_each_token():
+    assert load_tokens(" legacy , agent:abc , job.sweep : def ,") == [
+        ("unnamed", "legacy"),
+        ("agent", "abc"),
+        ("job.sweep", "def"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "raw,error",
+    [
+        ("bad name:abc", "name:token"),
+        ("agent:", "name:token"),
+        (":abc", "name:token"),
+        ("agent:abc,agent:def", "names must be unique"),
+        ("legacy,other", "names must be unique"),
+        ("one:abc,two:abc", "tokens must be unique"),
+    ],
+)
+def test_load_tokens_refuses_bad_entries(raw, error):
+    with pytest.raises(SystemExit, match=error):
+        load_tokens(raw)
+
+
+def test_access_log_names_the_caller_and_never_the_token(client, caplog):
+    caplog.set_level("INFO", logger="awslabs.mwaa_mcp_server.access")
+    _list_tools(client, {"Authorization": f"Bearer {TOKEN}"})
+    _list_tools(client, {"Authorization": "Bearer other-token"})
+    _list_tools(client, {"Authorization": "Bearer wrong"})
+    lines = [r.getMessage() for r in caplog.records if r.name.endswith(".access")]
+    assert lines == [
+        "caller=agent method=POST path=/mcp status=200",
+        "caller=unnamed method=POST path=/mcp status=200",
+        "caller=- method=POST path=/mcp status=401",
+    ]
+    assert not any(secret in caplog.text for secret in (TOKEN, "other-token", "wrong"))
