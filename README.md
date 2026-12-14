@@ -50,12 +50,21 @@ This MCP server provides comprehensive tools for managing MWAA environments and 
   returns `timed_out: true` with the last state seen if it runs out. With FastMCP's task
   support installed (`pip install "fastmcp[tasks]"`), both can also run as background tasks
   (SEP-1686) for clients that ask. `list_environments` reports progress per environment.
+- **Whole-job tools** - `diagnose_dag_run` goes from a run to its failed tasks, the error
+  lines in their logs and suggested next steps, with a resource link to each full log.
+  `rerun_failed_tasks` clears only a run's failed tasks and what they blocked (a dry run by
+  default; applying it asks for confirmation). `find_slow_runs` compares recent successful
+  run durations with the median of earlier runs and names the tasks that added the time.
+  `dag_changes` diffs the source of two DAG versions on Airflow 3, or compares the tasks of
+  two runs on Airflow 2, which keeps no versions.
+- **Resource links** - Results that point to a fuller payload (a full log, the next page of
+  a list, a DAG version's source) carry a `resource_link` content block for each one.
 
 ### Read-only mode
 
 Read-only mode is on by default. The write tools are then not registered at all, so a client
 never sees them: `create_environment`, `update_environment`, `delete_environment`,
-`trigger_dag_run`, `clear_task_instances`, and `create_cli_token` and `create_web_login_token`
+`trigger_dag_run`, `clear_task_instances`, `rerun_failed_tasks`, and `create_cli_token` and `create_web_login_token`
 (a CLI or web token lets its holder run anything in Airflow). Set `MWAA_MCP_READONLY=false` to
 register them.
 
@@ -89,7 +98,7 @@ each caller its own entry: every request logs one line with the matched name, me
 and status (never the token), and removing an entry revokes that caller alone. A bare token
 with no `name:` still works and is logged as `unnamed`; a bare token containing `:` is read
 as `name:token`, so name it. WebSocket connections are refused. It is always read-only: it refuses to start with `MWAA_MCP_READONLY=false`
-and hides the environment-changing, `trigger_dag_run`, `clear_task_instances` and token-minting tools.
+and hides every write tool listed under [Read-only mode](#read-only-mode).
 `MWAA_MCP_HOST` (default `127.0.0.1`) and `MWAA_MCP_PORT` (default `8000`) set the bind.
 
 ### MCP Client Configuration

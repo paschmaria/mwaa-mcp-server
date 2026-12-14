@@ -143,3 +143,76 @@ class EnvironmentWait(_Wait):
     name: str
     status: Optional[str] = None
     environment: Dict[str, Any]
+
+
+class FailedTask(_Result):
+    task_id: str
+    map_index: Optional[int] = None
+    try_number: int
+    operator: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    duration: Optional[float] = None
+    headline: Optional[str] = None
+    error_lines: List[str] = []
+    log_error: Optional[str] = None
+    log_resource_uri: str
+
+
+class Diagnosis(_Result):
+    dag_id: str
+    dag_run_id: str
+    state: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    task_state_counts: Dict[str, int]
+    failed_tasks: List[FailedTask]
+    unread_failed_task_ids: List[str]
+    upstream_failed_task_ids: List[str]
+    next_steps: List[str]
+
+
+class Rerun(_Result):
+    dag_id: str
+    dag_run_id: str
+    dry_run: bool
+    failed_task_ids: List[str]
+    task_instances: List[Dict[str, Any]]
+
+
+class RecentRun(_Result):
+    dag_run_id: Optional[str] = None
+    start_date: Optional[str] = None
+    duration_seconds: float
+    ratio_to_baseline: Optional[float] = None
+    regressed: bool
+    slowest_tasks: Optional[List[Dict[str, Any]]] = None
+
+
+class SlowRuns(_Result):
+    dag_id: str
+    threshold: float
+    baseline_run_count: int
+    baseline_median_seconds: Optional[float] = None
+    recent: List[RecentRun]
+    regressions: List[RecentRun]
+    note: Optional[str] = None
+
+
+class SourceDiff(_Result):
+    from_version: int
+    to_version: int
+    added_lines: int
+    removed_lines: int
+    diff: str
+    truncated: bool
+
+
+class DagChanges(_Result):
+    dag_id: str
+    versions_supported: bool
+    before: Dict[str, Any]
+    after: Dict[str, Any]
+    source_diff: Optional[SourceDiff] = None
+    task_changes: Optional[Dict[str, Any]] = None
+    notes: List[str]

@@ -16,6 +16,7 @@ EXPECTED_WRITES = {
     "delete_environment": {"destructiveHint": True, "idempotentHint": True},
     "trigger_dag_run": {"destructiveHint": False, "idempotentHint": False},
     "clear_task_instances": {"destructiveHint": True, "idempotentHint": False},
+    "rerun_failed_tasks": {"destructiveHint": True, "idempotentHint": False},
     "create_cli_token": {"destructiveHint": False, "idempotentHint": False},
     "create_web_login_token": {"destructiveHint": False, "idempotentHint": False},
 }

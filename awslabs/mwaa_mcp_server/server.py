@@ -11,15 +11,26 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.apps import AppConfig, ResourceCSP
 from fastmcp.server.elicitation import AcceptedElicitation
 from fastmcp.server.tasks import TaskConfig
-from mcp.types import ClientCapabilities, ElicitationCapability, ToolAnnotations
-from pydantic import BaseModel
+from fastmcp.tools.tool import ToolResult
+from fastmcp.utilities.json_schema import compress_schema
+from mcp.types import (
+    ClientCapabilities,
+    ContentBlock,
+    ElicitationCapability,
+    ResourceLink,
+    TextContent,
+    ToolAnnotations,
+)
+from pydantic import AnyUrl, BaseModel
 
 from .models import (
     AirflowResponse,
     CliTokenResult,
+    DagChanges,
     DagGraph,
     DagRunPage,
     DagRunWait,
+    Diagnosis,
     EnvironmentArn,
     EnvironmentDetail,
     EnvironmentList,
@@ -27,7 +38,9 @@ from .models import (
     FailureSummary,
     Message,
     RecentFailures,
+    Rerun,
     RunHeatmap,
+    SlowRuns,
     TaskInstancePage,
     TaskLog,
     WebLoginTokenResult,
@@ -113,6 +126,35 @@ def _ok(model: Type[M], result: Dict[str, Any]) -> M:
     if "error" in result:
         raise ToolError(json.dumps(result, default=str))
     return model.model_validate(result)
+
+
+def _schema(model: Type[BaseModel]) -> Dict[str, Any]:
+    return compress_schema(model.model_json_schema(mode="serialization"), prune_titles=True)
+
+
+def _links(data: Any) -> List[str]:
+    """Every follow-up resource URI in a result, in order, without repeats."""
+    found: List[str] = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key.endswith("resource_uri") and isinstance(value, str):
+                found.append(value)
+            else:
+                found.extend(_links(value))
+    elif isinstance(data, list):
+        for item in data:
+            found.extend(_links(item))
+    return list(dict.fromkeys(found))
+
+
+def _linked(result: BaseModel) -> ToolResult:
+    """The typed result as text and structured content, plus a resource link per follow-up URI."""
+    data = result.model_dump(mode="json")
+    content: List[ContentBlock] = [TextContent(type="text", text=json.dumps(data))]
+    for uri in _links(data):
+        name = uri.split("?")[0].removeprefix("mwaa://")
+        content.append(ResourceLink(type="resource_link", uri=AnyUrl(uri), name=name))
+    return ToolResult(content=content, structured_content=data)
 
 
 def _can_elicit(ctx: Context) -> bool:
@@ -676,7 +718,7 @@ async def wait_for_dag_run(
     return _ok(DagRunWait, result)
 
 
-@_tool("list_dag_runs", "List DAG runs")
+@_tool("list_dag_runs", "List DAG runs", output_schema=_schema(DagRunPage))
 async def list_dag_runs(
     environment_name: str,
     dag_id: str,
@@ -687,7 +729,7 @@ async def list_dag_runs(
     order_by: Optional[str] = "-start_date",
     page: Optional[int] = 1,
     page_size: Optional[int] = DEFAULT_PAGE_SIZE,
-) -> DagRunPage:
+) -> ToolResult:
     """List DAG runs for a specific DAG, newest-first by default.
 
     Returns a paginated envelope (``summary``, ``dag_runs``, ``pagination``)
@@ -722,7 +764,7 @@ async def list_dag_runs(
         page=int(page) if page else 1,
         page_size=int(page_size) if page_size else DEFAULT_PAGE_SIZE,
     )
-    return _ok(DagRunPage, result)
+    return _linked(_ok(DagRunPage, result))
 
 
 @_tool("get_task_instance", "Get task instance")
@@ -747,14 +789,14 @@ async def get_task_instance(
     return _ok(AirflowResponse, result)
 
 
-@_tool("get_task_logs", "Get task logs")
+@_tool("get_task_logs", "Get task logs", output_schema=_schema(TaskLog))
 async def get_task_logs(
     environment_name: str,
     dag_id: str,
     dag_run_id: str,
     task_id: str,
     task_try_number: Optional[int] = None,
-) -> TaskLog:
+) -> ToolResult:
     """Get logs for a specific task instance.
 
     Returns the head and tail of the log inline (enough to spot a failure
@@ -780,7 +822,7 @@ async def get_task_logs(
     result = await tools.get_task_logs(
         environment_name, dag_id, dag_run_id, task_id, task_try_number_int
     )
-    return _ok(TaskLog, result)
+    return _linked(_ok(TaskLog, result))
 
 
 @_tool("get_dag_graph", "Get DAG graph", app=AppConfig(resource_uri=DAG_GRAPH_URI))
@@ -860,14 +902,14 @@ async def run_heatmap_ui() -> str:
     return RUN_HEATMAP_HTML
 
 
-@_tool("list_recent_failures", "List recent failures")
+@_tool("list_recent_failures", "List recent failures", output_schema=_schema(RecentFailures))
 async def list_recent_failures(
     environment_name: str,
     dag_id: Optional[str] = None,
     days: Optional[int] = 7,
     limit: Optional[int] = 50,
     include_upstream_failed: Optional[bool] = True,
-) -> RecentFailures:
+) -> ToolResult:
     """List the most recent failures, newest-first.
 
     Two modes:
@@ -893,10 +935,10 @@ async def list_recent_failures(
         limit=int(limit) if limit is not None else 50,
         include_upstream_failed=bool(include_upstream_failed) if include_upstream_failed is not None else True,
     )
-    return _ok(RecentFailures, result)
+    return _linked(_ok(RecentFailures, result))
 
 
-@_tool("summarize_task_failure", "Summarize task failure")
+@_tool("summarize_task_failure", "Summarize task failure", output_schema=_schema(FailureSummary))
 async def summarize_task_failure(
     environment_name: str,
     dag_id: str,
@@ -904,7 +946,7 @@ async def summarize_task_failure(
     task_id: str,
     task_try_number: Optional[int] = None,
     context_lines: Optional[int] = 4,
-) -> FailureSummary:
+) -> ToolResult:
     """Extract just the failure-relevant lines from a task instance's log.
 
     Replaces the "get_task_logs → grep for FAIL/Exception" pattern. Pulls the
@@ -934,10 +976,10 @@ async def summarize_task_failure(
         int(task_try_number) if task_try_number is not None else None,
         int(context_lines) if context_lines is not None else 4,
     )
-    return _ok(FailureSummary, result)
+    return _linked(_ok(FailureSummary, result))
 
 
-@_tool("list_task_instances", "List task instances")
+@_tool("list_task_instances", "List task instances", output_schema=_schema(TaskInstancePage))
 async def list_task_instances(
     environment_name: str,
     dag_id: Optional[str] = None,
@@ -958,7 +1000,7 @@ async def list_task_instances(
     offset: Optional[int] = 0,
     page: Optional[int] = 1,
     page_size: Optional[int] = DEFAULT_PAGE_SIZE,
-) -> TaskInstancePage:
+) -> ToolResult:
     """List task instances across DAGs with flexible time-based filtering.
 
     This is the key tool for finding what tasks were running during a specific time window.
@@ -1024,7 +1066,182 @@ async def list_task_instances(
         page=int(page) if page else 1,
         page_size=int(page_size) if page_size else DEFAULT_PAGE_SIZE,
     )
-    return _ok(TaskInstancePage, result)
+    return _linked(_ok(TaskInstancePage, result))
+
+
+@_tool("diagnose_dag_run", "Diagnose DAG run", output_schema=_schema(Diagnosis))
+async def diagnose_dag_run(
+    ctx: Context,
+    environment_name: str,
+    dag_id: str,
+    dag_run_id: str,
+    max_tasks: int = 5,
+    context_lines: int = 4,
+) -> ToolResult:
+    """Find why a DAG run failed: its failed tasks, the error lines in their logs, next steps.
+
+    Reads the run, lists its task instances, and runs summarize_task_failure on up to
+    max_tasks failed tasks. Each failed task carries a resource link to its full log.
+
+    Args:
+        environment_name: Name of the MWAA environment
+        dag_id: The DAG ID
+        dag_run_id: The DAG run to diagnose
+        max_tasks: Most failed tasks whose logs are read (default 5)
+        context_lines: Log lines kept around each error line (default 4)
+
+    Returns:
+        Run state, task state counts, findings per failed task, and suggested next steps
+    """
+    result = await tools.diagnose_dag_run(
+        environment_name,
+        dag_id,
+        dag_run_id,
+        int(max_tasks),
+        int(context_lines),
+        progress=ctx.report_progress,
+    )
+    return _linked(_ok(Diagnosis, result))
+
+
+@_tool(
+    "rerun_failed_tasks",
+    "Rerun failed tasks",
+    read_only=False,
+    destructive=True,
+    idempotent=False,
+)
+async def rerun_failed_tasks(
+    ctx: Context,
+    environment_name: str,
+    dag_id: str,
+    dag_run_id: str,
+    dry_run: bool = True,
+    confirm: bool = False,
+) -> Rerun:
+    """Clear only the failed tasks of a DAG run, and what they blocked, so they run again.
+
+    Defaults to ``dry_run=True``, which only lists what would be cleared. With
+    ``dry_run=False`` the user is shown the task instances and asked to confirm. Tasks
+    that succeeded are left alone. Requires MWAA_MCP_READONLY=false.
+
+    Args:
+        environment_name: Name of the MWAA environment
+        dag_id: The DAG ID
+        dag_run_id: The DAG run whose failed tasks are rerun
+        dry_run: If true (default), return the affected task instances without clearing
+        confirm: Only for clients that cannot show a confirmation prompt: pass true once
+            the user has agreed. Ignored when the client can prompt.
+
+    Returns:
+        The failed task IDs and the task instances cleared (or, for a dry run, affected)
+    """
+    failed = await tools.failed_task_ids(environment_name, dag_id, dag_run_id)
+    if "error" in failed:
+        raise ToolError(json.dumps(failed, default=str))
+    task_ids = failed["task_ids"]
+    affected: List[Dict[str, Any]] = []
+    if task_ids:
+        result = await _clear(
+            ctx,
+            confirm,
+            environment_name,
+            dag_id,
+            dag_run_id,
+            task_ids,
+            dry_run=dry_run,
+            include_downstream=True,
+            include_upstream=False,
+            include_future=False,
+            include_past=False,
+            only_failed=True,
+            reset_dag_runs=True,
+        )
+        if "error" in result:
+            raise ToolError(json.dumps(result, default=str))
+        affected = (result.get("RestApiResponse") or {}).get("task_instances") or []
+    return Rerun(
+        dag_id=dag_id,
+        dag_run_id=dag_run_id,
+        dry_run=dry_run,
+        failed_task_ids=task_ids,
+        task_instances=affected,
+    )
+
+
+@_tool("find_slow_runs", "Find slow DAG runs")
+async def find_slow_runs(
+    ctx: Context,
+    environment_name: str,
+    dag_id: str,
+    recent_runs: int = 5,
+    baseline_runs: int = 20,
+    threshold: float = 1.5,
+    compare_tasks: bool = True,
+) -> SlowRuns:
+    """Flag recent successful runs that took much longer than the runs before them.
+
+    The baseline is the median duration of the baseline_runs successful runs before the
+    recent_runs most recent ones. A run regresses when it took at least threshold times
+    that median. For each regression, compare_tasks names the tasks that added the most
+    time against their own median.
+
+    Args:
+        environment_name: Name of the MWAA environment
+        dag_id: The DAG ID
+        recent_runs: Most recent successful runs to check (default 5, at most 50)
+        baseline_runs: Earlier successful runs that form the baseline (default 20, at most 200)
+        threshold: Duration ratio to the baseline median that counts as a regression
+        compare_tasks: Name the slowest tasks of each regressed run (default true)
+
+    Returns:
+        The baseline median, each recent run's ratio to it, and the regressions
+    """
+    result = await tools.find_slow_runs(
+        environment_name,
+        dag_id,
+        int(recent_runs),
+        int(baseline_runs),
+        float(threshold),
+        bool(compare_tasks),
+        progress=ctx.report_progress,
+    )
+    return _ok(SlowRuns, result)
+
+
+@_tool("dag_changes", "Show DAG changes", output_schema=_schema(DagChanges))
+async def dag_changes(
+    environment_name: str,
+    dag_id: str,
+    from_version: Optional[int] = None,
+    to_version: Optional[int] = None,
+    from_run_id: Optional[str] = None,
+    to_run_id: Optional[str] = None,
+) -> ToolResult:
+    """Show what changed in a DAG between two versions or two runs.
+
+    On Airflow 3, which keeps DAG versions, this diffs the source of two versions: the
+    versions two runs used when from_run_id and to_run_id are given, the versions named,
+    or else the latest two. On Airflow 2 there are no versions, so it compares the tasks
+    of two runs (the latest two when none are named): added, removed and changed
+    operators. Each side carries a resource link to its full source where available.
+
+    Args:
+        environment_name: Name of the MWAA environment
+        dag_id: The DAG ID
+        from_version: Earlier DAG version number (Airflow 3)
+        to_version: Later DAG version number (Airflow 3)
+        from_run_id: Earlier DAG run (pass with to_run_id)
+        to_run_id: Later DAG run (pass with from_run_id)
+
+    Returns:
+        A source diff (Airflow 3) and/or task changes between runs, with notes on what
+        this Airflow could not show
+    """
+    result = await tools.dag_changes(
+        environment_name, dag_id, from_version, to_version, from_run_id, to_run_id
+    )
+    return _linked(_ok(DagChanges, result))
 
 
 @_tool("list_connections", "List Airflow connections")
@@ -1119,6 +1336,23 @@ async def task_log_full(
     if "error" in result:
         return f"Error fetching log: {result['error']}"
     return str(result.get("log_text", ""))
+
+
+@mcp.resource(
+    "mwaa://dag_source/{environment_name}/{dag_id}{?version_number}",
+    name="dag_source",
+    mime_type="text/plain",
+)
+async def dag_source(
+    environment_name: str, dag_id: str, version_number: Optional[str] = None
+) -> str:
+    """A DAG's source, at a version on Airflow 3. Returned by dag_changes."""
+    result = await tools.get_dag_source(
+        environment_name, dag_id, int(version_number) if version_number else None
+    )
+    if "error" in result:
+        return f"Error fetching source: {result['error']}"
+    return str((result.get("RestApiResponse") or {}).get("content") or "")
 
 
 @mcp.resource(
